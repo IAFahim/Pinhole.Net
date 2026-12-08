@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.Intrinsics;
 
 namespace Pinhole.Blobs;
 
@@ -98,6 +99,50 @@ public static class Blake3
 
             Crypto.Blake3.UpdateChunks(data, Crypto.Blake3.IvWords, 0, _pending, ref _pendingLen, ref _chunkCounter,
                 ref _totalBytes, _stack, _stackChunks, ref _stackCount);
+        }
+
+        internal const int ProviderBufferSize = 64 * ChunkSize;
+
+        internal void UpdateProviderBuffer(ReadOnlySpan<byte> data)
+        {
+            if (data.Length != ProviderBufferSize || !_retainOutboard
+                || !Vector128.IsHardwareAccelerated || Crypto.Blake3.SimdBypass)
+            {
+                Update(data);
+                return;
+            }
+
+            if (_root is not null)
+            {
+                throw new InvalidOperationException("the tree is already finalized");
+            }
+
+            Span<uint> batch = stackalloc uint[8 * (ProviderBufferSize / ChunkSize)];
+            int carried = 0;
+            if (_pendingLen != 0)
+            {
+                int fill = ChunkSize - _pendingLen;
+                data[..fill].CopyTo(_pending.AsSpan(_pendingLen, fill));
+                data = data[fill..];
+                Crypto.Blake3.HashChunkWords(_pending, _chunkCounter, Crypto.Blake3.IvWords, 0, root: false, batch[..8]);
+                carried = 1;
+            }
+
+            int chunks = Crypto.Blake3.HashBatch(data, _chunkCounter + (ulong)carried,
+                (data.Length - 1) / ChunkSize, Crypto.Blake3.IvWords, 0, batch[(8 * carried)..]);
+            int complete = chunks + carried;
+            for (int i = 0; i < complete; i++)
+            {
+                ReadOnlySpan<uint> cv = batch.Slice(i * 8, 8);
+                _chunkCvs.Add(WordsToBytes(cv));
+                Crypto.Blake3.PushCv(cv, 1, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
+            }
+
+            ReadOnlySpan<byte> tail = data[(chunks * ChunkSize)..];
+            tail.CopyTo(_pending);
+            _pendingLen = tail.Length;
+            _chunkCounter += (ulong)complete;
+            _totalBytes += ProviderBufferSize;
         }
 
         public byte[] RootHash()

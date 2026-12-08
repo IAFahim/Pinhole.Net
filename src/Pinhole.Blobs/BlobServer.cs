@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Runtime.Intrinsics;
 using System.Security.Cryptography;
 
 namespace Pinhole.Blobs;
@@ -524,11 +525,14 @@ public sealed class BlobServer : IAsyncDisposable
             await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, Blake3.ChunkSize,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
             var tree = new Blake3.Tree();
-            var buffer = new byte[64 * Blake3.ChunkSize];
+            var buffer = new byte[Blake3.Tree.ProviderBufferSize];
             int read;
             while ((read = await fs.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
             {
-                tree.Update(buffer.AsSpan(0, read));
+                if (Vector128.IsHardwareAccelerated && read == buffer.Length)
+                    tree.UpdateProviderBuffer(buffer);
+                else
+                    tree.Update(buffer.AsSpan(0, read));
             }
 
             long length = fs.Length;
