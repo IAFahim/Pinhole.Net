@@ -1,0 +1,64 @@
+name: NAT Cone diagnostic red control
+on:
+  push:
+    branches: [dot/nat-cone-evidence-control]
+
+permissions:
+  contents: read
+
+jobs:
+  cone-control:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.428
+            10.0.405
+      - name: Validate the intact and planted loopback cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD^)" = "664cddaf42d9b05e347a4ade4fd4ccb1440a5c74" ]
+          dotnet --info
+          dotnet --list-runtimes | grep -F 'Microsoft.NETCore.App 8.0.34'
+          file=tests/Pinhole.Tests/NatAndStatsTests.cs
+          filter='FullyQualifiedName=Pinhole.Tests.NatDetectorTests.Detect_EveryServerSeesSameMapping_Cone'
+          run_case() {
+            dotnet test tests/Pinhole.Tests -f net8.0 -c Release --filter "$filter" --logger "console;verbosity=detailed"
+          }
+          run_case | tee "$RUNNER_TEMP/clean.log"
+          grep -F ".NET 8.0.34)" "$RUNNER_TEMP/clean.log"
+          grep -E 'Passed Pinhole.Tests.NatDetectorTests.Detect_EveryServerSeesSameMapping_Cone' "$RUNNER_TEMP/clean.log"
+          trap 'git restore -- "$file"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("tests/Pinhole.Tests/NatAndStatsTests.cs")
+          text = p.read_text()
+          source = "".join(f"        using FakeStunServer s{i} = new();\n" for i in range(1, 4))
+          plant = source.replace("new();", "new() { DropFirstRequests = int.MaxValue };")
+          if text.count(source) != 1:
+              raise SystemExit("expected exactly one unmodified three-server fixture")
+          p.write_text(text.replace(source, plant))
+          PY
+          set +e
+          run_case > "$RUNNER_TEMP/plant.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/plant.log"
+          [ "$status" = 1 ]
+          grep -F ".NET 8.0.34)" "$RUNNER_TEMP/plant.log"
+          grep -E 'Failed Pinhole.Tests.NatDetectorTests.Detect_EveryServerSeesSameMapping_Cone' "$RUNNER_TEMP/plant.log"
+          grep -E 'Expected:[[:space:]]+Cone' "$RUNNER_TEMP/plant.log"
+          grep -E 'Actual:[[:space:]]+Unknown' "$RUNNER_TEMP/plant.log"
+          for fake in s1 s2 s3; do
+            grep -E "STUN $fake: requests=[1-9][0-9]* receiveLoop=WaitingForActivation fault=none" "$RUNNER_TEMP/plant.log"
+          done
+          git restore -- "$file"
+          git diff --exit-code
+          run_case | tee "$RUNNER_TEMP/final.log"
+          grep -E 'Passed Pinhole.Tests.NatDetectorTests.Detect_EveryServerSeesSameMapping_Cone' "$RUNNER_TEMP/final.log"
