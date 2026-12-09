@@ -92,6 +92,43 @@ public sealed class Blake3Tests
         Assert.NotEqual(cvs[0], cvs[4]);
     }
 
+    [Theory]
+    [InlineData(65535, 0)]
+    [InlineData(65536, 0)]
+    [InlineData(131072, 0)]
+    [InlineData(131073, 1)]
+    [InlineData(132096, 1024)]
+    [InlineData(135169, 17)]
+    public void ProviderSizedOutboardKeepsEveryScalarChainingValueAndTheLastChunk(int length, int prefix)
+    {
+        byte[] data = new byte[length];
+        new Random(7727).NextBytes(data);
+        var tree = new Blake3.Tree();
+        tree.Update(data.AsSpan(0, prefix));
+        int pos = prefix;
+        while (pos < data.Length)
+        {
+            int take = Math.Min(Blake3.Tree.ProviderBufferSize, data.Length - pos);
+            tree.UpdateProviderBuffer(data.AsSpan(pos, take));
+            pos += take;
+            Assert.Equal(pos, tree.TotalBytes);
+        }
+
+        var expected = new Blake3Digest();
+        expected.BlockUpdate(data, 0, data.Length);
+        var digest = new byte[32];
+        expected.DoFinal(digest, 0);
+        Assert.Equal(digest, tree.RootHash());
+        IReadOnlyList<byte[]> cvs = tree.ChunkCvs;
+        Assert.Equal((length + Blake3.ChunkSize - 1) / Blake3.ChunkSize, cvs.Count);
+        Assert.Equal(cvs.Count, tree.ChunkCount);
+        for (int i = 0; i < cvs.Count; i++)
+        {
+            int start = i * Blake3.ChunkSize;
+            Assert.Equal(Blake3.ChunkCv(data.AsSpan(start, Math.Min(Blake3.ChunkSize, length - start)), (ulong)i, root: false), cvs[i]);
+        }
+    }
+
     [Fact]
     public void DifferentData_ProducesDifferentRoots()
     {
