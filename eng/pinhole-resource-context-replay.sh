@@ -119,7 +119,8 @@ add_once(
             Directory.Delete(dir, recursive: true);
         }
         int completed = Interlocked.Increment(ref _completedCancelResume);
-        output.WriteLine($"ContextProof cancel-resume completed={completed}");"""
+        output.WriteLine($"ContextProof cancel-resume completed={completed}");
+    }"""
 )
 s += nl + b"""
 [Collection(nameof(ProcessResourceCollection))]
