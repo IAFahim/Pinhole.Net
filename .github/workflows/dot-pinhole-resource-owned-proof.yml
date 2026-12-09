@@ -1,0 +1,35 @@
+name: Pinhole owned hasher memory witness
+on:
+  push:
+    branches: [dot/pinhole-resource-owned-proof]
+permissions:
+  contents: read
+jobs:
+  owned-tree:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - name: Compare owned state and process heap in fresh processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=664cddaf42d9b05e347a4ade4fd4ccb1440a5c74
+          git merge-base --is-ancestor "$candidate" HEAD
+          git diff --quiet "$candidate" HEAD -- src tests
+          probe="$RUNNER_TEMP/resource-memory-witness"
+          mkdir -p "$probe"
+          cp .github/probes/pinhole-resource/* "$probe"/
+          cp src/Pinhole.Blobs/Blake3.cs "$probe/Blobs.Blake3.cs"
+          cp src/Pinhole.Crypto/Blake3.cs "$probe/Crypto.Blake3.cs"
+          cp src/Pinhole.Crypto/Blake3Hasher.cs "$probe/Crypto.Blake3Hasher.cs"
+          dotnet --info
+          dotnet --list-runtimes | grep -F 'Microsoft.NETCore.App 8.0.34'
+          bash "$probe/replay.sh" net8.0 | tee "$RUNNER_TEMP/resource-memory-proof.log"
+          [ "$(grep -c ' runtime=8.0.34 ' "$RUNNER_TEMP/resource-memory-proof.log")" = 11 ]
