@@ -18,10 +18,12 @@ public sealed class FakeStunServer : IDisposable
         _udp.Bind(new IPEndPoint(ipv6 ? IPAddress.IPv6Loopback : IPAddress.Loopback, 0));
         LocalEndPoint = (IPEndPoint)_udp.LocalEndPoint!;
 
-        _ = RunAsync();
+        ReceiveLoop = RunAsync();
     }
 
     public IPEndPoint LocalEndPoint { get; }
+
+    internal Task ReceiveLoop { get; }
 
     public bool SendDecoyFirst { get; set; }
 
