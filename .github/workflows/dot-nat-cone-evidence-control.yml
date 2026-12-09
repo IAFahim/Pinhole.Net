@@ -14,6 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
@@ -23,7 +24,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [ "$(git rev-parse HEAD^)" = "664cddaf42d9b05e347a4ade4fd4ccb1440a5c74" ]
+          candidate=664cddaf42d9b05e347a4ade4fd4ccb1440a5c74
+          git merge-base --is-ancestor "$candidate" HEAD
+          [ "$(git diff --name-only "$candidate" HEAD)" = ".github/workflows/dot-nat-cone-evidence-control.yml" ]
           dotnet --info
           dotnet --list-runtimes | grep -F 'Microsoft.NETCore.App 8.0.34'
           file=tests/Pinhole.Tests/NatAndStatsTests.cs
@@ -61,4 +64,5 @@ jobs:
           git restore -- "$file"
           git diff --exit-code
           run_case | tee "$RUNNER_TEMP/final.log"
+          grep -F ".NET 8.0.34)" "$RUNNER_TEMP/final.log"
           grep -E 'Passed Pinhole.Tests.NatDetectorTests.Detect_EveryServerSeesSameMapping_Cone' "$RUNNER_TEMP/final.log"
