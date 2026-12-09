@@ -1,0 +1,39 @@
+name: Pinhole contextual resource witness
+on:
+  push:
+    branches: [dot/pinhole-resource-context-proof]
+permissions:
+  contents: read
+jobs:
+  resource-context:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: proof
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: exact
+          ref: 664cddaf42d9b05e347a4ade4fd4ccb1440a5c74
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.428
+            10.0.405
+      - name: Compare standalone and post-cancel resource windows
+        working-directory: exact
+        run: |
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > ../global.json
+          bash ../proof/eng/pinhole-resource-context-replay.sh "$RUNNER_TEMP/pinhole-context"
+      - name: Keep test receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pinhole-context-mac-net8
+          path: |
+            ${{ runner.temp }}/pinhole-context/receipt.jsonl
+            ${{ runner.temp }}/pinhole-context/instrumentation.diff
+          retention-days: 5
