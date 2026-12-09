@@ -29,6 +29,9 @@ jobs:
           cp src/Pinhole.Blobs/Blake3.cs "$probe/Blobs.Blake3.cs"
           cp src/Pinhole.Crypto/Blake3.cs "$probe/Crypto.Blake3.cs"
           cp src/Pinhole.Crypto/Blake3Hasher.cs "$probe/Crypto.Blake3Hasher.cs"
+          printf '%s\n' '{"sdk":{"version":"8.0.428","rollForward":"disable"}}' > "$probe/global.json"
+          cd "$probe"
+          [ "$(dotnet --version)" = 8.0.428 ]
           dotnet --info
           dotnet --list-runtimes | grep -F 'Microsoft.NETCore.App 8.0.34'
           bash "$probe/replay.sh" net8.0 | tee "$RUNNER_TEMP/resource-memory-proof.log"
