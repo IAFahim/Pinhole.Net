@@ -1,0 +1,64 @@
+name: Dot Pinhole 53 tail-wait diagnostic
+
+on:
+  push:
+    branches: [dot/pinhole53-recovery-trace]
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: diagnostic
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: IAFahim/Pinhole.Net
+          ref: 664cddaf42d9b05e347a4ade4fd4ccb1440a5c74
+          path: source
+          persist-credentials: false
+      - name: Verify exact historical source tree and runner
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 664cddaf42d9b05e347a4ade4fd4ccb1440a5c74
+          test "$(git rev-parse 'HEAD^{tree}')" = 3e092e582b2970e2a08f40c368a0948b2cf20653
+          test "$(git hash-object tests/Pinhole.Tests/BlobRecoveryDeadlineTests.cs)" = ad6244db9119f005e0d1dee49a87c4361721ebc9
+          test "$(uname -m)" = arm64
+          sw_vers
+          bash .github/scripts/prepare-macos-loopback.sh
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/pinhole53-dotnet
+        with:
+          dotnet-version: 10.0.405
+      - name: Run original, trace, planted negative, and restored single test
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DOTNET_ROOT_ARM64="$DOTNET_ROOT"
+          test "$DOTNET_ROOT" = "$RUNNER_TEMP/pinhole53-dotnet"
+          test "$(command -v dotnet)" = "$DOTNET_ROOT/dotnet"
+          dotnet --info
+          test "$(dotnet --version)" = 10.0.405
+          dotnet --list-runtimes | grep -F 'Microsoft.NETCore.App 10.0.16 '
+          dotnet restore source/tests/Pinhole.Tests
+          status=0
+          python3 diagnostic/.github/scripts/pinhole53-tail-trace.py \
+            --source source --artifacts "$RUNNER_TEMP/pinhole53-tail-trace" --runtime 10.0.16 || status=$?
+          test -z "$(git -C source status --porcelain --untracked-files=no)"
+          exit "$status"
+      - name: Save exact single-test receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pinhole53-macos-arm64-tail-trace
+          path: ${{ runner.temp }}/pinhole53-tail-trace/
+          if-no-files-found: warn
+          retention-days: 5
