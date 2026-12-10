@@ -1,0 +1,53 @@
+name: Pinhole full resource hash-window witness
+on:
+  push:
+    branches: [dot/pinhole53-hash-window]
+permissions:
+  contents: read
+jobs:
+  hash-window:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: proof
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 664cddaf42d9b05e347a4ade4fd4ccb1440a5c74
+          path: exact
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: |
+            8.0.428
+            10.0.405
+      - name: Measure the full original macOS .NET 8 resource shard once
+        working-directory: exact
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse 'HEAD^{tree}')" = 3e092e582b2970e2a08f40c368a0948b2cf20653
+          test "$(git rev-parse HEAD:tests/Pinhole.Tests/BoundedResourceTests.cs)" = 35e5682a9588832a63b7a78eadd9cbcf267dbe9c
+          git apply ../proof/eng/hash-window/fixture.patch
+          test "$(git diff --name-only)" = tests/Pinhole.Tests/BoundedResourceTests.cs
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.405
+          ec=0
+          dotnet test tests/Pinhole.Tests -c Release -f net8.0 \
+            --filter 'FullyQualifiedName~BoundedResourceTests' \
+            --logger trx --logger 'console;verbosity=detailed' \
+            --blame-hang --blame-hang-timeout 2m --blame-hang-dump-type mini \
+            > "$RUNNER_TEMP/resource-private.log" 2>&1 || ec=$?
+          python3 ../proof/eng/hash-window/run-receipt.py tests/Pinhole.Tests/TestResults "$ec"
+          exit "$ec"
+      - name: Save hash-window numbers only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: resource-hash-window
+          path: ${{ runner.temp }}/hash-receipt.json
+          if-no-files-found: error
+          retention-days: 5

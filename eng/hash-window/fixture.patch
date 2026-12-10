@@ -1,0 +1,19 @@
+diff --git a/tests/Pinhole.Tests/BoundedResourceTests.cs b/tests/Pinhole.Tests/BoundedResourceTests.cs
+index 35e5682..147db78 100644
+--- a/tests/Pinhole.Tests/BoundedResourceTests.cs
++++ b/tests/Pinhole.Tests/BoundedResourceTests.cs
+@@ -30,9 +30,14 @@ public sealed class BoundedResourceTests(ITestOutputHelper output)
+         new Random(0x34).NextBytes(buffer);
+         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+         long before = GC.GetTotalMemory(false);
++        long allocationStart = GC.GetAllocatedBytesForCurrentThread();
+         for (int block = 0; block < 512; block++) tree.Update(buffer);
++        long updateAllocated = GC.GetAllocatedBytesForCurrentThread() - allocationStart;
+         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+         long growth = GC.GetTotalMemory(false) - before;
++        var field = typeof(Blake3.Tree).GetField("_chunkCvs", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
++        var retained = (List<byte[]>)field!.GetValue(tree)!;
++        output.WriteLine($"hash-window runtime={Environment.Version} arch={RuntimeInformation.ProcessArchitecture} input={tree.TotalBytes} threadBytes={updateAllocated} processHeap={growth} outboard={retained.Count} capacity={retained.Capacity}");
+         Assert.True(growth <= 512 * 1024, $"streaming root retained {growth / 1024} KiB for 32 MiB of data");
+         GC.KeepAlive(tree);
+         GC.KeepAlive(buffer);
