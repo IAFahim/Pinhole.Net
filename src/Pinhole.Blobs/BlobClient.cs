@@ -866,7 +866,7 @@ public static class BlobClient
         private void ReceiveRunChunk(BlobWire.Frame f, int len, bool hadReservation, bool retransmitted, long now)
         {
             long run = f.Index / RunVerify.RunChunks;
-            if (run < _lowestIncomplete || run * RunVerify.RunChunks > _maxRequested)
+            if (run < _lowestIncomplete || run * RunVerify.RunChunks > _maxRequested || _sink.RunCommitted(run))
             {
 
                 _controller.OnChunkArrived(len, hadReservation, fresh: false, retransmitted, now, f.Index);
@@ -906,7 +906,7 @@ public static class BlobClient
         private void ReceiveProof(BlobWire.Frame f, long now)
         {
             long run = f.Index;
-            if (run < _lowestIncomplete || run >= _runCount || run * RunVerify.RunChunks > _maxRequested)
+            if (run < _lowestIncomplete || run >= _runCount || run * RunVerify.RunChunks > _maxRequested || _sink.RunCommitted(run))
             {
                 return;
             }
@@ -1327,6 +1327,11 @@ public static class BlobClient
 
         public override void ApplyRun(long runIndex, int runLength, byte[][] chunks, byte[] runCv)
         {
+            if (_committedRuns[runIndex])
+            {
+                return;
+            }
+
             long first = runIndex * RunVerify.RunChunks;
             for (int i = 0; i < runLength; i++)
             {
@@ -1740,6 +1745,11 @@ public static class BlobClient
 
         public override void ApplyRun(long runIndex, int runLength, byte[][] chunks, byte[] runCv)
         {
+            if (_committedRuns[runIndex])
+            {
+                return;
+            }
+
             long first = runIndex * RunVerify.RunChunks;
             for (int i = 0; i < runLength; i++)
             {
