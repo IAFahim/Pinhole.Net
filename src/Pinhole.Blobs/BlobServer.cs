@@ -543,11 +543,10 @@ public sealed class BlobServer : IAsyncDisposable
 
             DateTime modifiedUtc = File.GetLastWriteTimeUtc(path);
             byte[] rootHash = tree.RootHash();
-            IReadOnlyList<byte[]> cvs = tree.ChunkCvs;
             return new Served
             {
                 Root = rootHash,
-                Cvs = cvs.ToArray(),
+                Cvs = tree.ProviderChunkCvs,
                 TotalBytes = length,
                 TotalChunks = (length + Blake3.ChunkSize - 1) / Blake3.ChunkSize,
                 DisplayName = display,
@@ -561,7 +560,7 @@ public sealed class BlobServer : IAsyncDisposable
         {
             var tree = new Blake3.Tree();
             tree.Update(data);
-            return tree.ChunkCvs.ToArray();
+            return tree.ProviderChunkCvs;
         }
     }
 }

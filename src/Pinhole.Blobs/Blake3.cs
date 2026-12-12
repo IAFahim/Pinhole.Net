@@ -46,7 +46,12 @@ public static class Blake3
 
         public int ChunkCount => checked((int)_chunkCounter) + (_pendingLen > 0 || _totalBytes == 0 ? 1 : 0);
 
-        public IReadOnlyList<byte[]> ChunkCvs
+        public IReadOnlyList<byte[]> ChunkCvs => ChunkCvSnapshot;
+
+        internal byte[][] ProviderChunkCvs =>
+            _retainOutboard && _totalBytes == 0 ? Array.Empty<byte[]>() : ChunkCvSnapshot;
+
+        private byte[][] ChunkCvSnapshot
         {
             get
             {
