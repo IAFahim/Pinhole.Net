@@ -1,10 +1,12 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Pinhole.Tests;
 
-public sealed class NatDetectorTests
+public sealed class NatDetectorTests(ITestOutputHelper output)
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
@@ -19,7 +21,24 @@ public sealed class NatDetectorTests
         NatType type = await NatDetector.DetectAsync([s1.LocalEndPoint, s2.LocalEndPoint, s3.LocalEndPoint])
             .WaitAsync(Timeout);
 
+        if (type != NatType.Cone)
+        {
+            WriteStunDiagnostic("s1", s1);
+            WriteStunDiagnostic("s2", s2);
+            WriteStunDiagnostic("s3", s3);
+        }
+
         Assert.Equal(NatType.Cone, type);
+    }
+
+    private void WriteStunDiagnostic(string name, FakeStunServer server)
+    {
+        TaskStatus status = server.ReceiveLoop.Status;
+        Exception? exception = status == TaskStatus.Faulted ? server.ReceiveLoop.Exception?.GetBaseException() : null;
+        string fault = exception is SocketException socket
+            ? $"{socket.GetType().Name}/{socket.SocketErrorCode}"
+            : exception?.GetType().Name ?? "none";
+        output.WriteLine($"STUN {name}: requests={Volatile.Read(ref server.RequestsSeen)} receiveLoop={status} fault={fault}");
     }
 
     [Fact]
