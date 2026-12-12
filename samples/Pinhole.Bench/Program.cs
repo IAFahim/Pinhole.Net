@@ -24,20 +24,33 @@ Task<PinholeConnection> accept = receiver.AcceptAsync();
 await using PinholeConnection sendSide = await sender.ConnectAsync(receiver.ConnectionString).WaitAsync(TimeSpan.FromSeconds(10));
 await using PinholeConnection recvSide = await accept.WaitAsync(TimeSpan.FromSeconds(10));
 
-long delivered = 0;
-recvSide.Received += _ => Interlocked.Increment(ref delivered);
+const byte WarmupTag = 0xB6, MeasuredTag = 0xB7;
+long warmed = 0, delivered = 0;
+recvSide.Received += data =>
+{
+    if (data is [MeasuredTag, ..])
+    {
+        Interlocked.Increment(ref delivered);
+    }
+    else if (data is [WarmupTag, ..])
+    {
+        Interlocked.Increment(ref warmed);
+    }
+};
 
+byte[] warmupPayload = new byte[payloadSize];
+warmupPayload.AsSpan().Fill(WarmupTag);
 byte[] payload = new byte[payloadSize];
-payload.AsSpan().Fill(0xB7);
+payload.AsSpan().Fill(MeasuredTag);
 
 const int Warmup = 20_000;
 for (int i = 0; i < Warmup; i++)
 {
-    sendSide.Send(payload);
+    sendSide.Send(warmupPayload);
 }
 
 var warmupDrain = Stopwatch.StartNew();
-while (Volatile.Read(ref delivered) < Warmup && warmupDrain.Elapsed < TimeSpan.FromSeconds(5))
+while (Volatile.Read(ref warmed) < Warmup && warmupDrain.Elapsed < TimeSpan.FromSeconds(5))
 {
     await Task.Delay(10);
 }
@@ -59,11 +72,13 @@ while (Volatile.Read(ref delivered) < count && drain.Elapsed < TimeSpan.FromSeco
     Thread.Sleep(20);
 }
 
+long callbacks = Volatile.Read(ref delivered);
 long totalAllocDelta = GC.GetTotalAllocatedBytes(precise: true) - totalAllocStart;
 
 double dps = count / sw.Elapsed.TotalSeconds;
 double bytesPerDatagram = (double)allocDelta / count;
 double totalPerDatagram = (double)totalAllocDelta / count;
-Console.WriteLine($"{dps:0} dps, {bytesPerDatagram:0.000} B/dgram ({count} datagrams x {payloadSize} B, {Volatile.Read(ref delivered)} delivered)");
+string drainStatus = callbacks < count ? ", drain incomplete" : "";
+Console.WriteLine($"{dps:0} dps, {bytesPerDatagram:0.000} B/dgram ({count} datagrams x {payloadSize} B, {callbacks} measured callbacks{drainStatus})");
 
-Console.WriteLine($"whole-process allocations: {totalAllocDelta} bytes total ({totalPerDatagram:0.000} bytes per datagram sent and received)");
+Console.WriteLine($"whole-process allocations: {totalAllocDelta} bytes total ({totalPerDatagram:0.000} bytes per measured send)");
