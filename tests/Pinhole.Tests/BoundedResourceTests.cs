@@ -23,6 +23,56 @@ public sealed class BoundedResourceTests(ITestOutputHelper output)
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(120);
 
     [Fact]
+    public async Task ConcurrentDirectoryBuilds_HashOnlyReadBytesWithinAllocationBudget()
+    {
+        string dir = TempDir();
+        try
+        {
+            using VirtualLab lab = new();
+            string left = Path.Combine(dir, "left");
+            string right = Path.Combine(dir, "right");
+            byte[] expectedLeft = WriteTree(left, 1);
+            byte[] expectedRight = WriteTree(right, 2);
+            long before = GC.GetTotalAllocatedBytes(true);
+            byte[][] roots = await Task.WhenAll(RootAsync(left, 34110), RootAsync(right, 34111));
+            long allocated = GC.GetTotalAllocatedBytes(true) - before;
+
+            Assert.Equal(expectedLeft, roots[0]);
+            Assert.Equal(expectedRight, roots[1]);
+            output.WriteLine($"Two concurrent 128-file directory builds allocated {allocated} bytes");
+            Assert.InRange(allocated, 0L, 12L * 1024 * 1024);
+
+            async Task<byte[]> RootAsync(string path, int port)
+            {
+                await using BlobServer server = await ServeAtAsync(lab, path, "198.51.100.10", port);
+                return server.Ticket.Root;
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+
+        static byte[] WriteTree(string path, int seed)
+        {
+            Directory.CreateDirectory(path);
+            var random = new Random(seed);
+            var entries = new Manifest.Entry[128];
+            for (int i = 0; i < entries.Length; i++)
+            {
+                string name = i.ToString("D3", CultureInfo.InvariantCulture);
+                int length = i switch { 0 => 65_536, 2 => 0, 3 => 1025, 4 => 65_537, _ => 1 };
+                var data = new byte[length];
+                random.NextBytes(data);
+                File.WriteAllBytes(Path.Combine(path, name), data);
+                entries[i] = new(name, length, Blake3.Hash(data));
+            }
+
+            return Blake3.Hash(Manifest.Encode(Path.GetFileName(path), entries));
+        }
+    }
+
+    [Fact]
     public void DownloadHasherDoesNotRetainAnOutboardForEveryChunk()
     {
         var tree = new Blake3.Tree(retainOutboard: false);

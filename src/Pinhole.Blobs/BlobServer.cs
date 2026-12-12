@@ -496,10 +496,12 @@ public sealed class BlobServer : IAsyncDisposable
         {
             string name = Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar));
             var entries = new List<(string Rel, Served Served)>();
+            byte[]? buffer = null;
             foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
             {
                 string rel = Path.GetRelativePath(root, file).Replace('\\', '/');
-                entries.Add((rel, await BuildOneAsync(file, Path.GetFileName(file), ct).ConfigureAwait(false)));
+                entries.Add((rel, await BuildOneAsync(file, Path.GetFileName(file), ct,
+                    buffer ??= new byte[Blake3.Tree.ProviderBufferSize]).ConfigureAwait(false)));
             }
 
             byte[] manifest = Manifest.Encode(name, entries.Select(e => new Manifest.Entry(e.Rel, e.Served.TotalBytes, e.Served.Root)).ToList());
@@ -520,12 +522,12 @@ public sealed class BlobServer : IAsyncDisposable
             return dir;
         }
 
-        private static async Task<Served> BuildOneAsync(string path, string display, CancellationToken ct)
+        private static async Task<Served> BuildOneAsync(string path, string display, CancellationToken ct, byte[]? buffer = null)
         {
             await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, Blake3.ChunkSize,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
             var tree = new Blake3.Tree();
-            var buffer = new byte[Blake3.Tree.ProviderBufferSize];
+            buffer ??= new byte[Blake3.Tree.ProviderBufferSize];
             int read;
             while ((read = await fs.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
             {
