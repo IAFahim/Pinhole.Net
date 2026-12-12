@@ -173,9 +173,9 @@ implementations in separate Linux network namespaces.
 
 | Scenario | Required evidence |
 |---|---|
-| `udp-open` | Both peers use their STUN-observed IPv4 mappings through separate endpoint-independent mapping and filtering NATs. |
-| `udp-moderate` | Both peers use their STUN-observed IPv4 mappings through separate endpoint-independent mapping, address-and-port-dependent filtering NATs. |
-| `udp-blocked` | Both peers complete encrypted echoes over iroh WebSocket/TLS on TCP. UDP is dropped on input and output in every device namespace. Each peer's `turn_drops` counter records UDP sent to coturn's port, and neither peer obtains a TURN allocation. |
+| `udp-open` | Both peers use their STUN-observed IPv4 mappings through separate endpoint-independent mapping and filtering NATs. Kernel counters show traffic in both directions during the echoes. |
+| `udp-moderate` | Both peers show the same direct route evidence through separate endpoint-independent mapping, address-and-port-dependent filtering NATs. |
+| `udp-blocked` | Both peers complete encrypted echoes over iroh WebSocket/TLS on TCP after their four-second bind probe budgets expire. Peer UDP and TURN requests are silently dropped at the receivers. The service namespace counts dropped TURN requests, and neither peer obtains a TURN allocation. |
 | `turn-udp` | Both peers echo through coturn using UDP 3478. |
 | `turn-tcp` | Both peers echo through coturn using TCP 3478. |
 | `turn-tls` | Both peers echo through coturn using certificate-validated TLS on TCP 5349. |
@@ -200,7 +200,7 @@ On Ubuntu 24.04 x64, use the workflow's pinned Patchbay CLI (upstream commit
 `ss`, `nft`, `curl`, `jq`, and `openssl`. Patchbay needs unprivileged user
 namespaces with network administration capabilities. The Ubuntu runner enables
 them with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
-The rolling Patchbay download is checked against the pinned archive SHA-256.
+The workflow builds the pinned Patchbay source with its Cargo lockfile.
 
 ```sh
 bash tests/Pinhole.Patchbay/run.sh
