@@ -1,0 +1,19 @@
+[[router]]
+name = "host-nat"
+nat = "moderate"
+
+[[router]]
+name = "dialer-nat"
+nat = "moderate"
+
+[[router]]
+name = "internet"
+
+[device.host.eth0]
+gateway = "host-nat"
+
+[device.dialer.eth0]
+gateway = "dialer-nat"
+
+[device.services.eth0]
+gateway = "internet"
