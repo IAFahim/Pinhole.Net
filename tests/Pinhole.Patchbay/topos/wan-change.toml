@@ -1,6 +1,6 @@
 [[router]]
 name = "host-nat"
-nat = "open"
+nat = "moderate"
 
 [[router]]
 name = "dialer-nat"
@@ -8,7 +8,7 @@ nat = "open"
 
 [[router]]
 name = "alternate-nat"
-nat = "open"
+nat = "moderate"
 
 [[router]]
 name = "internet"

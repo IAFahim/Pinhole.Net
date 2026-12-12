@@ -907,7 +907,7 @@ internal sealed partial class NodeEngine : IDisposable
                     NotifyPathSuspect(c);
                 if (relay.IsAlive)
                 {
-                    AnnounceTo(c);
+                    AnnounceTo(c, blast: _options.RelaySignalingOnly);
                     PinholeCandidate[] targets;
                     lock (_gate) targets = c.PeerCandidates.ToArray();
                     foreach (PinholeCandidate target in targets.Where(t => t.Kind == relay.Kind && t.RelayUrl == relay.Url))
@@ -2069,11 +2069,13 @@ internal sealed partial class NodeEngine : IDisposable
             IPEndPoint[] observed = new HashSet<IPEndPoint>(perServer).ToArray();
 
             bool changed;
+            bool addressChanged = false;
             lock (_gate)
             {
                 changed = observed.Length != _reflexive.Count || observed.Any(ep => !_reflexive.Contains(ep));
                 if (changed)
                 {
+                    addressChanged = ReflexiveAddressChangedNoLock(observed);
                     _reflexive.Clear();
                     _reflexive.AddRange(observed);
                     RefreshLocalCandidatesNoLock();
@@ -2085,13 +2087,7 @@ internal sealed partial class NodeEngine : IDisposable
                 return;
             }
 
-            foreach (ConnState c in ConnectionsSnapshot())
-            {
-                if (c.State != PinholeConnectionState.Closed)
-                {
-                    AnnounceTo(c);
-                }
-            }
+            AnnounceReflexiveChange(addressChanged);
         }
         catch (OperationCanceledException)
         {
@@ -2099,6 +2095,25 @@ internal sealed partial class NodeEngine : IDisposable
         finally
         {
             Volatile.Write(ref _stunRefreshing, 0);
+        }
+    }
+
+    private bool ReflexiveAddressChangedNoLock(IReadOnlyList<IPEndPoint> observed) =>
+        observed.Any(current => _reflexive.Any(old => old.AddressFamily == current.AddressFamily)
+            && !_reflexive.Any(old => old.Address.Equals(current.Address)));
+
+    private void AnnounceReflexiveChange(bool addressChanged)
+    {
+        if (addressChanged && _options.RelaySignalingOnly)
+        {
+            IrohRelay[] relays;
+            lock (_gate) relays = _irohRelays.Values.Where(relay => relay.IsAlive).ToArray();
+            foreach (IrohRelay relay in relays) relay.AbortConnection();
+        }
+        foreach (ConnState c in ConnectionsSnapshot())
+        {
+            if (c.State != PinholeConnectionState.Closed)
+                AnnounceTo(c, blast: _options.RelaySignalingOnly);
         }
     }
 
@@ -4387,7 +4402,7 @@ internal sealed partial class NodeEngine : IDisposable
 
                 if (probe is not null)
                 {
-
+                    bool addressChanged;
                     lock (_gate)
                     {
                         if (_reflexive.Contains(probe))
@@ -4395,19 +4410,13 @@ internal sealed partial class NodeEngine : IDisposable
                             return;
                         }
 
+                        addressChanged = ReflexiveAddressChangedNoLock([probe]);
                         _reflexive.Clear();
                         _reflexive.Add(probe);
                         RefreshLocalCandidatesNoLock();
                     }
 
-                    foreach (ConnState c in ConnectionsSnapshot())
-                    {
-                        if (c.State != PinholeConnectionState.Closed)
-                        {
-                            AnnounceTo(c);
-                        }
-                    }
-
+                    AnnounceReflexiveChange(addressChanged);
                     return;
                 }
 

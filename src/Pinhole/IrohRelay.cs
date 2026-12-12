@@ -247,6 +247,11 @@ internal sealed class IrohRelay : IKeyedRelay
     public void Dispose()
     {
         _stop.Cancel();
+        AbortConnection();
+    }
+
+    internal void AbortConnection()
+    {
         try { _socket?.Abort(); }
         catch (ObjectDisposedException) { }
     }

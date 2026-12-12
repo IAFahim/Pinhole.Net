@@ -18,7 +18,7 @@ run_lab() {
     local work="$scratch/$2"
     local evidence="$output/$2"
     PINHOLE_PATCHBAY_BREAK_PATH=$1 patchbay run "$suite/scenarios/real-sockets.toml" \
-        "$suite/scenarios/turn.toml" "$suite/scenarios/lifecycle.toml" --no-build --verbose \
+        "$suite/scenarios/turn.toml" "$suite/scenarios/lifecycle.toml" "$suite/scenarios/tls-identity.toml" --no-build --verbose \
         --timeout 65s --work-dir "$work" \
         --binary "network:path:$suite/network.sh" \
         --binary "lab:path:$suite/lab.sh" \
@@ -39,6 +39,9 @@ run_lab() {
 case "$mode" in
     check)
         run_lab 0 normal
+        awk '/session .*: new, .*username=<pinhole>.*cipher=[^, ]+, method=TLSv/ { sessions[$4] = 1 }
+            END { exit (length(sessions) < 2) }' \
+            "$scratch/normal/latest/turn-tls/device.services.coturn.stdout.log"
         if run_lab 1 broken; then
             echo 'Cutting the required routes unexpectedly passed.' >&2
             exit 1
@@ -62,9 +65,13 @@ case "$mode" in
         for scenario in relay-outage route-change; do
             evidence="$scratch/broken/latest/$scenario/device.dialer.dialer.stdout.log"
             jq -se 'any(.[]; .phase == "initial") and any(.[]; .result == "fail" and .role == "dialer" and
-                .phase == "afterChange" and .detail == "Echo payload mismatch.")' "$evidence" > /dev/null
-            echo "$scenario rejected the planted break (corrupted echo after the live change)."
+                .phase == "afterChange" and .error == "TimeoutException" and .elapsedMs >= 15000)' "$evidence" > /dev/null
+            echo "$scenario rejected the planted break (15-second recovery timeout)."
         done
+        jq -e '.event == "relay-restart-withheld"' \
+            "$scratch/broken/latest/relay-outage/device.services.iroh-restarted.stdout.log" > /dev/null
+        jq -e '.name == "signaling_drops" and .packets > 0' \
+            "$scratch/broken/latest/route-change/device.dialer.route-fault-evidence.stdout.log" > /dev/null
         ;;
     break)
         run_lab 1 broken

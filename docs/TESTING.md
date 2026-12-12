@@ -178,9 +178,10 @@ implementations in separate Linux network namespaces.
 | `udp-blocked` | Both peers complete encrypted echoes over iroh WebSocket/TLS on TCP after their four-second bind probe budgets expire. Peer UDP and TURN requests are silently dropped at the receivers. The service namespace counts dropped TURN requests, and neither peer obtains a TURN allocation. |
 | `turn-udp` | Both peers echo through coturn using UDP 3478. |
 | `turn-tcp` | Both peers echo through coturn using TCP 3478. |
-| `turn-tls` | Both peers echo through coturn using certificate-validated TLS on TCP 5349. |
+| `turn-tls` | Both peers echo through coturn on TCP 5349. The coturn log identifies two authenticated TURN allocations and their TLS protocol and cipher. |
+| `turn-tls-wrong-name` | The dialer trusts the same lab certificate but requests a different server name. No TURN relay candidate is allocated. |
 | `relay-outage` | Stop the active iroh process after an echo, wait one second after exit, and start a new process at the same endpoint. Measure application recovery on the same connection. |
-| `route-change` | Move the dialer to a second NAT by changing its default route and taking the original link down. Verify the kernel route and capture the new NAT address observed by the host on the same connection. |
+| `route-change` | Move the dialer to a second NAT by changing its default route and taking the original link down. The host and alternate uplink use address-and-port-dependent filtering. Verify the kernel route and capture the new NAT address observed by the host on the same connection. |
 
 Each peer checks the authenticated peer and selected path during the echo
 exchange. The direct scenarios use iroh for introduction and coturn for STUN.
@@ -208,8 +209,10 @@ bash tests/Pinhole.Patchbay/run.sh
 
 The command repeats the scenarios with planted faults. The NAT and TURN cases
 cut the required network path and check the resulting timeout and kernel drops.
-The lifecycle cases corrupt the echo after the live change and require a payload
-mismatch. To run solely with the faults and get a failing
+The lifecycle cases withhold the relay restart or cut signaling on the new
+uplink. They require the initial echo to succeed and recovery to time out after
+15 seconds. The outage scenario records Send rejections during recovery, which
+are tracked in #67. To run solely with the faults and get a failing
 exit status, use `bash tests/Pinhole.Patchbay/run.sh artifacts/patchbay break` or
 dispatch the workflow with `break_path` enabled. Patchbay owns namespace and
 process cleanup. The script removes scratch tickets, keys, and binaries and

@@ -28,7 +28,7 @@ case "$1" in
         case "$mode" in
             turn-udp) listeners=(--no-tcp --no-tls) ;;
             turn-tcp) listeners=(--no-udp --no-tls) ;;
-            turn-tls) listeners=(--no-udp --no-tcp --tls-listening-port="$port" --cert="$cert" --pkey="$key") ;;
+            turn-tls) listeners=(--no-udp --no-tcp --tls-listening-port="$port" --cert="$cert" --pkey="$key" --verbose) ;;
         esac
         exec turnserver -n --listening-ip="$addr" --relay-ip="$addr" --listening-port="$port" \
             --realm=pinhole.patchbay --lt-cred-mech --user="pinhole:$(<"$secret")" \
@@ -92,12 +92,20 @@ NFT
             [.nftables[].counter | select(. != null) | {key: .name, value: {packets, bytes}}] |
             from_entries | select(.rx.bytes >= $minimum and .tx.bytes >= $minimum)'
         ;;
-    relay)
+    relay|restart-relay)
+        if [[ $1 == restart-relay && ${PINHOLE_PATCHBAY_BREAK_PATH:-0} == 1 ]]; then
+            echo '{"event":"relay-restart-withheld"}'
+            exit 0
+        fi
         printf '%s\n' "$$" > "$4.iroh.pid"
         printf '{"event":"relay-started","pid":%s}\n' "$$"
         exec "$2" --config-path "$3"
         ;;
     relay-ready)
+        if [[ ${4:-} == replacement && ${PINHOLE_PATCHBAY_BREAK_PATH:-0} == 1 ]]; then
+            test -z "$(ss -Hltn 'sport = :8443')"
+            exit
+        fi
         for attempt in {1..25}; do
             if curl --silent --noproxy '*' --cacert "$3" --max-time 1 "https://$2:8443/" >/dev/null; then
                 exit 0
@@ -119,11 +127,28 @@ NFT
         ;;
     initial-route)
         ip -j route get "$2" | jq -ce '.[0] | select(.dev == "eth0")'
+        if [[ ${PINHOLE_PATCHBAY_BREAK_PATH:-0} == 1 ]]; then
+            nft -f - <<NFT
+table inet pinhole_route {
+    counter signaling_drops {}
+    chain egress {
+        type filter hook output priority -10; policy accept;
+        oifname "eth1" ip daddr $2 tcp dport 8443 counter name signaling_drops drop
+    }
+}
+NFT
+        fi
         ;;
     route-evidence)
         ip -j route get "$2" | jq -ce '.[0] | select(.dev == "eth1")'
         ip -j link show dev eth0 | jq -ce '.[0] | select(.flags | index("UP") == null)'
         touch "$3.changed"
+        ;;
+    route-fault-evidence)
+        if [[ ${PINHOLE_PATCHBAY_BREAK_PATH:-0} == 1 ]]; then
+            nft -j list counter inet pinhole_route signaling_drops |
+                jq -ce '.nftables[].counter | select(.name == "signaling_drops" and .packets > 0)'
+        fi
         ;;
     *) exit 2 ;;
 esac

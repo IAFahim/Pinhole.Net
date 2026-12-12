@@ -10,15 +10,15 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
 {
     private readonly bool _host = role == "host";
     private readonly bool _routeChange = scenario == "route-change";
+    private readonly bool _wrongTlsName = scenario == "turn-tls-wrong-name";
     private readonly TurnTransport? _turn = scenario switch
     {
         "turn-udp" => TurnTransport.Udp,
         "turn-tcp" => TurnTransport.Tcp,
-        "turn-tls" => TurnTransport.Tls,
+        "turn-tls" or "turn-tls-wrong-name" => TurnTransport.Tls,
         _ => null,
     };
     private readonly Uri _relay = new($"https://{services}:8443/");
-    private readonly bool _breakPath = Environment.GetEnvironmentVariable("PINHOLE_PATCHBAY_BREAK_PATH") == "1";
     private string _phase = "bind";
     private Stopwatch? _transition;
     private PinholeConnectionState? _failureState;
@@ -39,7 +39,11 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
             {
                 StunServers = _routeChange ? [turnEndpoint] : [],
                 Relays = _turn is { } transport
-                    ? [new TurnServerConfig(turnEndpoint, "pinhole", File.ReadAllText(turnKey).Trim()) { Transport = transport }]
+                    ? [new TurnServerConfig(turnEndpoint, "pinhole", File.ReadAllText(turnKey).Trim())
+                    {
+                        Transport = transport,
+                        TlsServerName = _wrongTlsName ? "wrong.example" : null,
+                    }]
                     : [],
                 IrohRelayUrls = _turn is null ? [_relay] : [],
                 DerpRelayUrls = [],
@@ -60,6 +64,13 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
             }, ct);
 
             ConnectionString ticket = ConnectionString.Parse(node.ConnectionString);
+            if (_wrongTlsName)
+            {
+                if (ticket.Candidates.Any(c => c.Kind == CandidateKind.Relay))
+                    throw new ScenarioFailure("TURN TLS allocated despite the wrong server name.");
+                Emit(new { phase = "complete", role, result = "pass", relayCandidates = 0 });
+                return 0;
+            }
             if (_turn is not null && !ticket.Candidates.Any(c => c.Kind == CandidateKind.Relay && c.RelayServer?.Equals(turnEndpoint) == true))
                 throw new ScenarioFailure("The configured TURN transport did not allocate a relay address.");
             if (_turn is null && !ticket.Candidates.Any(c => c.Kind == CandidateKind.IrohRelay && c.RelayUrl == _relay))
@@ -126,16 +137,7 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
                 Emit(new { phase = "rebound", role, before = initialRemote.ToString(), after = current.ToString() });
             }
 
-            if (_turn is null && _breakPath && payload.Span[0] == 1)
-            {
-                byte[] damaged = payload.ToArray();
-                damaged[^1] ^= 1;
-                TrySend(connection, damaged, recovering: true);
-            }
-            else
-            {
-                TrySend(connection, payload.Span, recovering: _turn is null && payload.Span[0] == 1);
-            }
+            TrySend(connection, payload.Span, recovering: _turn is null && payload.Span[0] == 1);
         }
     }
 

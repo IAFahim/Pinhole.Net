@@ -1,0 +1,31 @@
+[sim]
+name = "turn-tls-wrong-name"
+topology = "moderate"
+
+[[step]]
+action = "gen-file"
+id = "exchange"
+content = ""
+
+[[step]]
+action = "gen-certs"
+id = "tls"
+device = "services"
+
+[[step]]
+action = "spawn"
+id = "coturn"
+device = "services"
+cmd = ["bash", "${binary.lab}", "turn-server", "turn-tls", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}", "${tls.key_pem_path}", "${binary.turn-key}", "${exchange.path}"]
+
+[[step]]
+action = "run"
+id = "turn-ready"
+device = "services"
+cmd = ["bash", "${binary.lab}", "turn-ready", "turn-tls", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}"]
+
+[[step]]
+action = "run"
+id = "wrong-name"
+device = "dialer"
+cmd = ["bash", "${binary.lab}", "peer", "${tls.cert_pem_path}", "${binary.peer}", "dialer", "turn-tls-wrong-name", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]

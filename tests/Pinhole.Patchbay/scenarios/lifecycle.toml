@@ -129,14 +129,14 @@ action = "spawn"
 id = "iroh-restarted"
 when = "${matrix.outage}"
 device = "services"
-cmd = ["bash", "${binary.lab}", "relay", "${binary.iroh}", "${relay-config.path}", "${exchange.path}"]
+cmd = ["bash", "${binary.lab}", "restart-relay", "${binary.iroh}", "${relay-config.path}", "${exchange.path}"]
 
 [[step]]
 action = "run"
 id = "replacement-ready"
 when = "${matrix.outage}"
 device = "services"
-cmd = ["bash", "${binary.lab}", "relay-ready", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}"]
+cmd = ["bash", "${binary.lab}", "relay-ready", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}", "replacement"]
 
 [[step]]
 action = "run"
@@ -180,6 +180,13 @@ timeout = "20s"
 action = "wait-for"
 id = "host"
 timeout = "5s"
+
+[[step]]
+action = "run"
+id = "route-fault-evidence"
+when = "${matrix.rebind}"
+device = "dialer"
+cmd = ["bash", "${binary.lab}", "route-fault-evidence"]
 
 [[step]]
 action = "assert"

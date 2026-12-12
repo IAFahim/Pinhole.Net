@@ -157,17 +157,24 @@ public sealed class TurnClient : IAsyncDisposable
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TransactTimeout);
-            socket.NoDelay = true;
-            await socket.ConnectAsync(server, deadline.Token).ConfigureAwait(false);
-            stream = new NetworkStream(socket, ownsSocket: false);
-            if (transport == TurnTransport.Tls)
+            try
             {
-                var tls = new SslStream(stream);
-                stream = tls;
-                var options = new SslClientAuthenticationOptions { TargetHost = tlsServerName ?? server.Address.ToString() };
-                await tls.AuthenticateAsClientAsync(options, deadline.Token).ConfigureAwait(false);
+                socket.NoDelay = true;
+                await socket.ConnectAsync(server, deadline.Token).ConfigureAwait(false);
+                stream = new NetworkStream(socket, ownsSocket: false);
+                if (transport == TurnTransport.Tls)
+                {
+                    var tls = new SslStream(stream);
+                    stream = tls;
+                    var options = new SslClientAuthenticationOptions { TargetHost = tlsServerName ?? server.Address.ToString() };
+                    await tls.AuthenticateAsClientAsync(options, deadline.Token).ConfigureAwait(false);
+                }
+                return (socket, stream);
             }
-            return (socket, stream);
+            catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Opening the TURN {transport} connection timed out.", error);
+            }
         }
         catch
         {
