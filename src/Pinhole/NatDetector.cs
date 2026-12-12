@@ -39,7 +39,11 @@ public static class NatDetector
     }
 
     [SuppressMessage("ApiDesign", "RS0026", Justification = "These existing optional cancellation-token overloads must retain their published source and reflection contracts.")]
-    public static async Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers, CancellationToken ct = default)
+    public static Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers, CancellationToken ct = default) =>
+        DetectAsync(servers, static family => new PeerSocket(0x4E, family), ct);
+
+    internal static async Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers,
+        Func<AddressFamily, PeerSocket> createSocket, CancellationToken ct)
     {
         if (servers.Count < 2)
         {
@@ -48,16 +52,32 @@ public static class NatDetector
 
         PeerSocket? ipv4 = null;
         PeerSocket? ipv6 = null;
+        bool ipv4Unavailable = false;
+        bool ipv6Unavailable = false;
         var seenV4 = new List<IPEndPoint>();
         var seenV6 = new List<IPEndPoint>();
         try
         {
             foreach (IPEndPoint server in servers)
             {
+                ct.ThrowIfCancellationRequested();
                 bool useIpv4 = server.AddressFamily == AddressFamily.InterNetwork || server.Address.IsIPv4MappedToIPv6;
-                PeerSocket socket = useIpv4
-                    ? ipv4 ??= new PeerSocket(0x4E, AddressFamily.InterNetwork)
-                    : ipv6 ??= new PeerSocket(0x4E, AddressFamily.InterNetworkV6);
+                if (useIpv4 ? ipv4Unavailable : ipv6Unavailable) continue;
+
+                PeerSocket socket;
+                try
+                {
+                    socket = useIpv4
+                        ? ipv4 ??= createSocket(AddressFamily.InterNetwork)
+                        : ipv6 ??= createSocket(AddressFamily.InterNetworkV6);
+                }
+                catch (SocketException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (useIpv4) ipv4Unavailable = true;
+                    else ipv6Unavailable = true;
+                    continue;
+                }
 
                 try
                 {

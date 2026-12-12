@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Xunit;
 
@@ -32,6 +33,29 @@ public sealed class NatDetectorTests
         NatType type = await NatDetector.DetectAsync([native.LocalEndPoint, mappedEndpoint]).WaitAsync(Timeout);
 
         Assert.Equal(NatType.Cone, type);
+    }
+
+    [Fact]
+    public async Task Detect_Ipv6SocketUnavailable_PreservesIpv4Observations()
+    {
+        using FakeStunServer first = new();
+        using FakeStunServer second = new();
+        var unavailable = new IPEndPoint(IPAddress.IPv6Loopback, 3478);
+        var families = new List<AddressFamily>();
+
+        NatType type = await NatDetector.DetectAsync(
+            [first.LocalEndPoint, unavailable, second.LocalEndPoint, unavailable], family =>
+            {
+                families.Add(family);
+                if (family == AddressFamily.InterNetworkV6)
+                    throw new SocketException((int)SocketError.AddressFamilyNotSupported);
+                return new PeerSocket(0x4E, family);
+            }, default).WaitAsync(Timeout);
+
+        Assert.Equal(NatType.Cone, type);
+        Assert.Equal([AddressFamily.InterNetwork, AddressFamily.InterNetworkV6], families);
+        Assert.True(first.RequestsSeen > 0);
+        Assert.True(second.RequestsSeen > 0);
     }
 
     [Fact]
