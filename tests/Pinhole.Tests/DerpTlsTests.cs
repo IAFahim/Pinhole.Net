@@ -122,7 +122,7 @@ public sealed class DerpTlsTests
         return certificate.Generate(new Asn1SignatureFactory("Ed25519", key)).GetEncoded();
     }
 
-    private sealed class Authority : IDisposable
+    internal sealed class Authority : IDisposable
     {
         private readonly RSA _rootKey = RSA.Create(2048);
         internal X509Certificate2 Root { get; }

@@ -2,8 +2,6 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using Pinhole.Turn;
 using Xunit;
 
@@ -15,12 +13,8 @@ public sealed class TurnTlsTests
     public async Task Allocate_RejectsUntrustedTlsCertificate()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var names = new SubjectAlternativeNameBuilder();
-        names.AddDnsName("localhost");
-        request.CertificateExtensions.Add(names.Build());
-        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var authority = new DerpTlsTests.Authority();
+        using var certificate = authority.Leaf();
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
 
