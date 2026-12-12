@@ -282,6 +282,8 @@ public sealed class BlobRunTransferTests
             first.Checkpoint();
             Assert.Equal(1, first.CheckpointWrites);
             first.Abandon();
+            string statePath = Path.Combine(target + ".pinhole-part", "state");
+            byte[] savedState = File.ReadAllBytes(statePath);
 
             var resumed = new BlobClient.FileSink(target, root);
             resumed.UseVerifiedRuns();
@@ -290,10 +292,74 @@ public sealed class BlobRunTransferTests
             Assert.Equal(128, resumed.Applied);
             Assert.Equal(0, resumed.RehashedPrefixChunks);
             Assert.True(resumed.RunCommitted(0) && resumed.RunCommitted(1) && !resumed.RunCommitted(2));
+            resumed.Checkpoint();
+            Assert.Equal(0, resumed.CheckpointWrites);
+            Assert.Equal(savedState, File.ReadAllBytes(statePath));
             resumed.Reject();
         }
         finally
         {
+            DeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public void SparseRunCheckpoint_ResumesTwiceAndCommitsShortTail()
+    {
+        string dir = TempDir();
+        BlobClient.FileSink? sink = null;
+        try
+        {
+            string target = Path.Combine(dir, "sparse.bin");
+            const int fullRun = RunVerify.RunChunks * Blake3.ChunkSize;
+            byte[] data = new byte[4 * fullRun + 197];
+            new Random(42).NextBytes(data);
+            var tree = new Blake3.Tree();
+            tree.Update(data);
+            byte[] root = tree.RootHash();
+            var chunks = data.Chunk(Blake3.ChunkSize).ToArray();
+            var runs = new RunTree(tree.ChunkCvs, chunks.Length);
+
+            BlobClient.FileSink Open()
+            {
+                sink?.Abandon();
+                sink = new BlobClient.FileSink(target, root);
+                sink.UseVerifiedRuns();
+                sink.Init(data.Length, chunks.Length);
+                return sink;
+            }
+
+            void Apply(BlobClient.FileSink file, int run)
+            {
+                var part = chunks.Skip(run * RunVerify.RunChunks).Take(RunVerify.RunChunks).ToArray();
+                file.ApplyRun(run, part.Length, part, runs.RunCv(run));
+            }
+
+            var first = Open();
+            Apply(first, 0);
+            Apply(first, 2);
+            Apply(first, 4);
+            first.Checkpoint();
+
+            var second = Open();
+            Assert.Equal(2 * fullRun + 197, second.CommittedBytes);
+            Assert.Equal(new[] { true, false, true, false, true }, Enumerable.Range(0, 5).Select(r => second.RunCommitted(r)));
+            Apply(second, 1);
+            second.Checkpoint();
+            second.Checkpoint();
+            Assert.Equal(1, second.CheckpointWrites);
+
+            var last = Open();
+            Assert.Equal(3 * fullRun + 197, last.CommittedBytes);
+            Assert.Equal(new[] { true, true, true, false, true }, Enumerable.Range(0, 5).Select(r => last.RunCommitted(r)));
+            Apply(last, 3);
+            Assert.Equal(root, last.Complete());
+            last.Commit();
+            Assert.Equal(data, File.ReadAllBytes(target));
+        }
+        finally
+        {
+            sink?.Abandon();
             DeleteDir(dir);
         }
     }
