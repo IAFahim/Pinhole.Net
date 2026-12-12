@@ -224,8 +224,9 @@ retains scenario TOML, peer JSON output, firewall counters, and tool logs in
   hotels, CGNAT hairpin — the topology lab above, which can force topologies a
   loopback machine physically cannot.
 - **Linux namespaces** cover two IPv4 NAT configurations, UDP-blocked TLS fallback,
-  three TURN transports, one iroh restart, and one IPv4 uplink change. The broader kernel impairment matrix and
-  Windows, macOS, and mobile network validation remain separate work.
+  three TURN transports, one iroh restart, and one IPv4 uplink change. The broader
+  kernel impairment matrix and Windows, macOS, and mobile network validation
+  remain separate work.
 
 ## #29 — rediscovery (persistent identity, signed address records)
 

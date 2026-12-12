@@ -164,9 +164,16 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
         }
 
         PinholePath path = CheckPath(connection, peer);
+        string socket = _turn switch
+        {
+            TurnTransport.Udp => "Socket/UDP",
+            TurnTransport.Tcp => "NetworkStream",
+            TurnTransport.Tls => "SslStream",
+            _ => _routeChange ? "SystemUdpSocket" : "ClientWebSocket",
+        };
         Emit(new { phase = "complete", role, result = "pass", path = path.Kind.ToString(),
             protocol = _turn?.ToString() ?? (_routeChange ? "udp" : "iroh-wss/tcp"),
-            socket = "SystemUdpSocket", encrypted = connection.IsEncrypted, echoes,
+            socket, encrypted = connection.IsEncrypted, echoes,
             elapsedMs = _transition?.ElapsedMilliseconds, remote = path.Remote?.ToString(), sendRejections = _sendRejections });
     }
 

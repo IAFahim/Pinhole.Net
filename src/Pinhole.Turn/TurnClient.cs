@@ -235,8 +235,13 @@ public sealed class TurnClient : IAsyncDisposable
     private void SendFrame(byte[] message)
     {
         if (_outgoing is null)
+        {
             _socket.Send(message);
-        else if (!_outgoing.Writer.TryWrite(message))
+            return;
+        }
+        if (message.Length > 20 + ushort.MaxValue)
+            throw new SocketException((int)SocketError.MessageSize);
+        if (!_outgoing.Writer.TryWrite(message))
             throw new SocketException((int)(IsAlive ? SocketError.NoBufferSpaceAvailable : SocketError.NotConnected));
     }
 
