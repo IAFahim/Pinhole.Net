@@ -455,6 +455,10 @@ public sealed class BlobFormatsCodecTests
             new ManifestEntry("empty", 0, SeqBytes(0xE0, 32)),
         ]);
 
+        Assert.Equal(golden, Manifest.Encode("pkg",
+            [new Manifest.Entry("a.bin", 0x11223344, SeqBytes(0, 32)), new Manifest.Entry("empty", 0, SeqBytes(0xE0, 32))]));
+        Assert.Equal(new byte[6], Manifest.Encode("", []));
+
         byte[] buffer = new byte[8192];
         int written = ManifestCodec.Write(buffer, value);
         Assert.Equal(golden.Length, written);
@@ -510,6 +514,62 @@ public sealed class BlobFormatsCodecTests
             int again = ManifestCodec.Write(buffer, mine);
             Assert.Equal(legacy, buffer[..again]);
         }
+    }
+
+    [Theory]
+    [InlineData(7, 1023)]
+    [InlineData(8, 1024)]
+    [InlineData(9, 1025)]
+    public void LegacyManifest_MatchesIndependentCodecAtChunkBoundary(int tailNameFill, int length)
+    {
+        var entries = new Manifest.Entry[16];
+        for (int i = 0; i < entries.Length - 1; i++)
+        {
+            entries[i] = new Manifest.Entry($"assets/prefix-{i:x4}.bin", i, SeqBytes(i, 32));
+        }
+
+        entries[^1] = new Manifest.Entry("z" + new string('q', tailNameFill) + ".bin", 1025, SeqBytes(15, 32));
+        var independent = new ManifestValue("pkg", entries.Select(e => new ManifestEntry(e.Path, e.Size, e.Root)).ToArray());
+        byte[] expected = new byte[length];
+        Assert.Equal(length, ManifestCodec.Write(expected, independent));
+        Assert.Equal(expected, Manifest.Encode("pkg", entries));
+    }
+
+    [Fact, Trait("Category", "Performance")]
+    public void LegacyManifest_LargeDirectoryAllocatesOnlyOnePayloadWithin4KiB()
+    {
+        const int count = 65_536;
+        const int wireBytes = 9 + 64 * count;
+        const long arrayBytes = 24 + ((wireBytes + 7L) & ~7L);
+        var entries = new List<Manifest.Entry>(count);
+        for (int i = 0; i < count; i++)
+        {
+            entries.Add(new Manifest.Entry($"assets/prefix-{i:x4}.bin", i, SeqBytes(i, 32)));
+        }
+
+        byte[] expected = Manifest.Encode("pkg", entries);
+        Assert.Equal(wireBytes, expected.Length);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        byte[] actual = Manifest.Encode("pkg", entries);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.InRange(allocated, 0L, arrayBytes + 4096);
+        Assert.True(expected.AsSpan().SequenceEqual(actual));
+    }
+
+    [Fact]
+    public void LegacyManifest_UsesUtf8ByteLengthsAndPreservesEntryOrder()
+    {
+        Manifest.Entry[] entries =
+        [
+            new("z/\u03BB", 1025, SeqBytes(0x20, 32)),
+            new("a/e\u0301", 0, SeqBytes(0xE0, 32)),
+        ];
+        byte[] expected = Convert.FromHexString(
+            "0600C3A9F09F99820200000004007A2FCEBB0104000000000000" +
+            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F" +
+            "0500612F65CC810000000000000000" +
+            "E0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF");
+        Assert.Equal(expected, Manifest.Encode("\u00E9\U0001F642", entries));
     }
 
     [Fact]

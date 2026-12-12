@@ -152,44 +152,36 @@ internal static class Manifest
 
     public static byte[] Encode(string name, IReadOnlyList<Entry> entries)
     {
-        var payload = new MemoryStream(64 + entries.Count * 64);
-        byte[] nameBytes = Encoding.UTF8.GetBytes(name);
-        WriteText(payload, nameBytes);
-        WriteU32(payload, (uint)entries.Count);
-        foreach (Entry e in entries)
+        int count = entries.Count;
+        long size = 6L + Encoding.UTF8.GetByteCount(name);
+        for (int i = 0; i < count; i++)
         {
-            WriteText(payload, Encoding.UTF8.GetBytes(e.Path));
-            WriteU64(payload, e.Size);
-            payload.Write(e.Root);
+            Entry entry = entries[i];
+            size += 10L + Encoding.UTF8.GetByteCount(entry.Path) + entry.Root.AsSpan().Length;
         }
 
-        return payload.ToArray();
-
-        static void WriteText(Stream s, byte[] text)
+        var payload = new byte[checked((int)size)];
+        int pos = WriteText(name, payload);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(pos), (uint)count);
+        pos += 4;
+        for (int i = 0; i < count; i++)
         {
-            WriteU16(s, (ushort)text.Length);
-            s.Write(text);
+            Entry entry = entries[i];
+            pos += WriteText(entry.Path, payload.AsSpan(pos));
+            BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(pos), entry.Size);
+            pos += 8;
+            ReadOnlySpan<byte> root = entry.Root;
+            root.CopyTo(payload.AsSpan(pos));
+            pos += root.Length;
         }
 
-        static void WriteU16(Stream s, ushort value)
-        {
-            Span<byte> tmp = stackalloc byte[2];
-            BinaryPrimitives.WriteUInt16LittleEndian(tmp, value);
-            s.Write(tmp);
-        }
+        return payload;
 
-        static void WriteU32(Stream s, uint value)
+        static int WriteText(string text, Span<byte> destination)
         {
-            Span<byte> tmp = stackalloc byte[4];
-            BinaryPrimitives.WriteUInt32LittleEndian(tmp, value);
-            s.Write(tmp);
-        }
-
-        static void WriteU64(Stream s, long value)
-        {
-            Span<byte> tmp = stackalloc byte[8];
-            BinaryPrimitives.WriteInt64LittleEndian(tmp, value);
-            s.Write(tmp);
+            int length = Encoding.UTF8.GetBytes(text.AsSpan(), destination[2..]);
+            BinaryPrimitives.WriteUInt16LittleEndian(destination, unchecked((ushort)length));
+            return 2 + length;
         }
     }
 
