@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -23,6 +24,8 @@ try
     IPAddress services = IPAddress.Parse(args[3]);
     var relayUrl = new Uri($"https://{services}:8443/");
     var turn = new IPEndPoint(services, 3478);
+    var bindBudget = TimeSpan.FromSeconds(4);
+    long bindStarted = Stopwatch.GetTimestamp();
     await using var node = await PinholeNode.BindAsync(new PinholeOptions
     {
         Bind = new IPEndPoint(local, 0),
@@ -39,10 +42,14 @@ try
         EnablePortPrediction = false,
         PublishIrohAddress = false,
         Listen = host,
-        BindProbeBudget = TimeSpan.FromSeconds(4),
+        BindProbeBudget = bindBudget,
         ConnectTimeout = TimeSpan.FromSeconds(10),
         ReceiveBufferCapacity = 8,
     }, ct);
+    TimeSpan bindElapsed = Stopwatch.GetElapsedTime(bindStarted);
+    if (!direct && (bindElapsed < bindBudget - TimeSpan.FromSeconds(1) ||
+        bindElapsed > bindBudget + TimeSpan.FromSeconds(2)))
+        throw new ScenarioFailure($"Blocked TURN bind took {bindElapsed.TotalMilliseconds:F0} ms with a {bindBudget.TotalMilliseconds:F0} ms budget.");
 
     ConnectionString own = ConnectionString.Parse(node.ConnectionString);
     IPEndPoint? mapped = Reflexive(own);
@@ -54,7 +61,7 @@ try
         throw new ScenarioFailure("UDP TURN unexpectedly allocated a relay address.");
 
     File.WriteAllText($"{exchange}.{role}", own.ToString());
-    Emit(new { phase = "ready", role, local = local.ToString(), mapped = mapped?.ToString() });
+    Emit(new { phase = "ready", role, local = local.ToString(), mapped = mapped?.ToString(), bindMs = (long)bindElapsed.TotalMilliseconds });
 
     phase = "connect";
     await using PinholeConnection connection = host
@@ -64,6 +71,17 @@ try
     IPEndPoint? peerMapping = Reflexive(peer);
 
     phase = "exchange";
+    if (direct)
+    {
+        CheckPath(connection, peer, direct, peerMapping, relayUrl);
+        await CountDirectTrafficAsync(peerMapping!, ct);
+        if (host)
+            File.WriteAllText(exchange + ".counting", "");
+        else
+            while (!File.Exists(exchange + ".counting"))
+                await Task.Delay(25, ct);
+    }
+
     for (int round = 0; round < rounds; round++)
     {
         if (host)
@@ -112,6 +130,18 @@ catch (Exception error)
 static IPEndPoint? Reflexive(ConnectionString ticket) => ticket.Candidates
     .FirstOrDefault(c => c.Kind == CandidateKind.Reflexive && c.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
     ?.Address;
+
+static async Task CountDirectTrafficAsync(IPEndPoint mapping, CancellationToken ct)
+{
+    using var nft = Process.Start(new ProcessStartInfo("nft", "-f -") { RedirectStandardInput = true })
+        ?? throw new ScenarioFailure("Could not start nft.");
+    await nft.StandardInput.WriteLineAsync($"add rule inet pinhole ingress ip saddr {mapping.Address} udp sport {mapping.Port} counter name direct_rx");
+    await nft.StandardInput.WriteLineAsync($"add rule inet pinhole egress ip daddr {mapping.Address} udp dport {mapping.Port} counter name direct_tx");
+    nft.StandardInput.Close();
+    await nft.WaitForExitAsync(ct);
+    if (nft.ExitCode != 0)
+        throw new ScenarioFailure("Could not install counters for the peer's STUN mapping.");
+}
 
 static PinholePath CheckPath(PinholeConnection connection, ConnectionString peer, bool direct, IPEndPoint? mapping, Uri relay)
 {

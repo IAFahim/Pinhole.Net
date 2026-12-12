@@ -17,7 +17,7 @@ permissions:
 jobs:
   real-sockets:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -31,28 +31,32 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends coturn=4.6.1-1build4 nftables iproute2
           sudo systemctl stop coturn
-      - name: Install checksum-pinned Patchbay and iroh-relay binaries
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: n0-computer/patchbay
+          ref: c4147e142136249933a868337e8f3c6bf4bdd18f
+          path: patchbay-source
+          persist-credentials: false
+      - name: Build Patchbay from the pinned source
+        working-directory: patchbay-source
+        run: |
+          cargo build --locked --release --package patchbay-cli --all-features
+          printf '%s\n' "$PWD/target/release" >> "$GITHUB_PATH"
+      - name: Install the checksum-pinned iroh-relay binary
         run: |
           tools_dir="$RUNNER_TEMP/patchbay-tools"
           mkdir -p "$tools_dir"
           cd "$tools_dir"
           curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/n0-computer/patchbay/releases/download/rolling/patchbay-x86_64-unknown-linux-musl.tar.gz \
-            --output patchbay.tar.gz
-          curl --fail --silent --show-error --location --retry 3 \
             https://github.com/n0-computer/iroh/releases/download/v1.3.0/iroh-relay-v1.3.0-x86_64-unknown-linux-gnu.tar.gz \
             --output iroh-relay.tar.gz
           sha256sum --check <<'SUMS'
-          a55de515f0d92abcbcb167746a957f7e7d99bb156afbf0dcdc1f10c2019afc4f  patchbay.tar.gz
           50e0158f6b9aefc95b45b515485d3b94d786fb1bfa4155d25937c71b81905f8f  iroh-relay.tar.gz
           SUMS
-          tar -xzf patchbay.tar.gz
           tar -xzf iroh-relay.tar.gz
-          mv patchbay-x86_64-unknown-linux-musl patchbay
           iroh_bin=$(find "$tools_dir" -type f -name iroh-relay -print -quit)
-          test -x "$tools_dir/patchbay"
           test -x "$iroh_bin"
-          printf '%s\n' "$tools_dir" "$(dirname "$iroh_bin")" >> "$GITHUB_PATH"
+          printf '%s\n' "$(dirname "$iroh_bin")" >> "$GITHUB_PATH"
       - name: Verify real routes and detect each planted break
         env:
           BREAK_PATH: ${{ inputs.break_path }}

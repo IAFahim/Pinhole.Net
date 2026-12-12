@@ -2,9 +2,9 @@
 scenario = ["udp-open", "udp-moderate", "udp-blocked"]
 
 [matrix.params.scenario]
-udp-open = { topology = "open", route = "direct", block_udp = "false" }
-udp-moderate = { topology = "moderate", route = "direct", block_udp = "false" }
-udp-blocked = { topology = "moderate", route = "relay", block_udp = "true" }
+udp-open = { topology = "open", route = "direct", block_udp = "false", direct = "true" }
+udp-moderate = { topology = "moderate", route = "direct", block_udp = "false", direct = "true" }
+udp-blocked = { topology = "moderate", route = "relay", block_udp = "true", direct = "false" }
 
 [sim]
 name = "${matrix.scenario}"
@@ -44,9 +44,8 @@ cmd = ["bash", "${binary.network}", "firewall", "services", "relay"]
 [[step]]
 action = "run"
 id = "host-firewall"
-when = "${matrix.block_udp}"
 device = "host"
-cmd = ["bash", "${binary.network}", "firewall", "host", "relay"]
+cmd = ["bash", "${binary.network}", "firewall", "host", "${matrix.route}"]
 
 [[step]]
 action = "run"
@@ -105,7 +104,21 @@ check = "host.result == pass"
 
 [[step]]
 action = "run"
-id = "host-turn-drops"
+id = "services-turn-drops"
 when = "${matrix.block_udp}"
+device = "services"
+cmd = ["bash", "${binary.network}", "counter", "turn_drops", "2"]
+
+[[step]]
+action = "run"
+id = "host-direct-counters"
+when = "${matrix.direct}"
 device = "host"
-cmd = ["bash", "${binary.network}", "counter", "turn_drops"]
+cmd = ["bash", "${binary.network}", "direct-counters"]
+
+[[step]]
+action = "run"
+id = "dialer-direct-counters"
+when = "${matrix.direct}"
+device = "dialer"
+cmd = ["bash", "${binary.network}", "direct-counters"]

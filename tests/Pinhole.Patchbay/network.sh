@@ -2,7 +2,9 @@ set -euo pipefail
 
 counter() {
     nft -j list counter inet pinhole "$1" |
-        jq -ce --arg name "$1" '.nftables[].counter | select(.name == $name and .packets > 0)'
+        jq -ce --arg name "$1" --argjson packets "${2:-1}" --argjson bytes "${3:-0}" '
+            .nftables[].counter | select(.name == $name and .packets >= $packets and .bytes >= $bytes)
+        '
 }
 
 case "$1" in
@@ -13,13 +15,15 @@ case "$1" in
 table inet pinhole {
     counter turn_drops {}
     counter fault_drops {}
+    counter direct_rx {}
+    counter direct_tx {}
     chain ingress { type filter hook input priority -10; policy accept; }
     chain egress { type filter hook output priority -10; policy accept; }
 }
 NFT
-        if [[ $route == relay ]]; then
-            nft add rule inet pinhole egress udp dport 3478 counter name turn_drops drop
-            nft add rule inet pinhole egress meta l4proto udp counter drop
+        if [[ $role == services ]]; then
+            nft add rule inet pinhole ingress udp dport 3478 counter name turn_drops drop
+        elif [[ $route == relay ]]; then
             nft add rule inet pinhole ingress meta l4proto udp counter drop
         fi
         if [[ $role == dialer && ${PINHOLE_PATCHBAY_BREAK_PATH:-0} == 1 ]]; then
@@ -56,16 +60,17 @@ NFT
         fi
         status=0
         "$@" || status=$?
-        if [[ $3 == relay ]]; then
-            counter turn_drops
-        fi
         if [[ ${PINHOLE_PATCHBAY_BREAK_PATH:-0} == 1 ]]; then
             counter fault_drops
         fi
         exit "$status"
         ;;
     counter)
-        counter "$2"
+        counter "${@:2}"
+        ;;
+    direct-counters)
+        counter direct_rx 3 448
+        counter direct_tx 3 448
         ;;
     *)
         exit 2
