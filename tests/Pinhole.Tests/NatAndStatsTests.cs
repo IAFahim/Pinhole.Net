@@ -23,6 +23,46 @@ public sealed class NatDetectorTests
     }
 
     [Fact]
+    public async Task Detect_NativeAndMappedIpv4ServersShareTheSameBinding()
+    {
+        using FakeStunServer native = new();
+        using FakeStunServer mapped = new();
+        var mappedEndpoint = new IPEndPoint(mapped.LocalEndPoint.Address.MapToIPv6(), mapped.LocalEndPoint.Port);
+
+        NatType type = await NatDetector.DetectAsync([native.LocalEndPoint, mappedEndpoint]).WaitAsync(Timeout);
+
+        Assert.Equal(NatType.Cone, type);
+    }
+
+    [Fact]
+    public async Task Detect_MatchingReportedMappingsAcrossDifferentLocalSockets_Unknown()
+    {
+        var mapping = new IPEndPoint(IPAddress.Parse("198.51.100.10"), 40000);
+        using FakeStunServer ipv4 = new() { ReportMappedOverride = mapping };
+        using FakeStunServer ipv6 = new(ipv6: true) { ReportMappedOverride = mapping };
+
+        NatType type = await NatDetector.DetectAsync([ipv4.LocalEndPoint, ipv6.LocalEndPoint]).WaitAsync(Timeout);
+
+        Assert.Equal(NatType.Unknown, type);
+        Assert.True(ipv4.RequestsSeen > 0);
+        Assert.True(ipv6.RequestsSeen > 0);
+    }
+
+    [Fact]
+    public async Task Detect_ComparableIpv6ServersDisagree_SymmetricEvenWithIpv4Cone()
+    {
+        using FakeStunServer ipv4First = new();
+        using FakeStunServer ipv4Second = new();
+        using FakeStunServer ipv6First = new(ipv6: true) { ReportMappedOverride = new(IPAddress.IPv6Loopback, 40000) };
+        using FakeStunServer ipv6Second = new(ipv6: true) { ReportMappedOverride = new(IPAddress.IPv6Loopback, 40001) };
+
+        NatType type = await NatDetector.DetectAsync([ipv4First.LocalEndPoint, ipv6First.LocalEndPoint,
+            ipv4Second.LocalEndPoint, ipv6Second.LocalEndPoint]).WaitAsync(Timeout);
+
+        Assert.Equal(NatType.Symmetric, type);
+    }
+
+    [Fact]
     public async Task Detect_ServersDisagree_Symmetric()
     {
 
