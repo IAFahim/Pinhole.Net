@@ -40,13 +40,17 @@ public static class NatDetector
 
     [SuppressMessage("ApiDesign", "RS0026", Justification = "These existing optional cancellation-token overloads must retain their published source and reflection contracts.")]
     public static async Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers, CancellationToken ct = default)
+        => await DetectAsync(servers, null, ct).ConfigureAwait(false);
+
+    internal static async Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers, Action<string>? diagnostic, CancellationToken ct)
     {
         if (servers.Count < 2)
         {
             return NatType.Unknown;
         }
 
-        using var socket = new PeerSocket(0x4E);
+        using var socket = new PeerSocket(0x4E, null, diagnostic);
+        diagnostic?.Invoke($"Detector socket bound to port {socket.LocalPort}");
         var seen = new List<IPEndPoint>();
         foreach (IPEndPoint server in servers)
         {
@@ -60,11 +64,13 @@ public static class NatDetector
             }
             catch (Exception ex) when (ex is SocketException or TimeoutException or OperationCanceledException)
             {
+                diagnostic?.Invoke($"Probe {server} ended with {ex.GetType().Name}: {ex.Message}");
                 ct.ThrowIfCancellationRequested();
                 continue;
             }
 
             seen.Add(mapped);
+            diagnostic?.Invoke($"Probe {server} accepted mapping {mapped}");
         }
 
         return Classify(seen);

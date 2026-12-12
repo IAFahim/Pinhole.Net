@@ -1,12 +1,91 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Pinhole.Tests;
 
-public sealed class NatDetectorTests
+public sealed class NatDetectorTests(ITestOutputHelper output)
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task Detect_DarwinPortCollision_DivertsAllThreeReplies()
+    {
+        var held = new Dictionary<int, Socket>();
+        using FakeStunServer s1 = new();
+        using FakeStunServer s2 = new();
+        using FakeStunServer s3 = new();
+        FakeStunServer[] servers = [s1, s2, s3];
+        try
+        {
+            for (int index = 0; index < 768; index++)
+            {
+                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                held.Add(((IPEndPoint)socket.LocalEndPoint!).Port, socket);
+            }
+
+            for (int attempt = 1; attempt <= 512; attempt++)
+            {
+                var diagnostic = new ConcurrentQueue<string>();
+                Socket? receiver = null;
+                long started = Stopwatch.GetTimestamp();
+                NatType type;
+                try
+                {
+                    type = await NatDetector.DetectAsync(servers.Select(server => server.LocalEndPoint).ToArray(), message =>
+                    {
+                        diagnostic.Enqueue($"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms {message}");
+                        if (message.StartsWith("Detector socket bound to port ", StringComparison.Ordinal)
+                            && !held.TryGetValue(int.Parse(message.AsSpan(30)), out receiver))
+                        {
+                            throw new UncontendedPortException();
+                        }
+                    }, default).WaitAsync(Timeout);
+                }
+                catch (UncontendedPortException)
+                {
+                    continue;
+                }
+
+                Assert.NotNull(receiver);
+                output.WriteLine($"Attempt {attempt}: colliding IPv4 receiver {receiver.LocalEndPoint}; detector returned {type}");
+                foreach (string entry in diagnostic) output.WriteLine(entry);
+                foreach (FakeStunServer server in servers)
+                {
+                    output.WriteLine($"Fake STUN {server.LocalEndPoint}: requests={server.RequestsSeen} responses={server.ResponsesSent} receiveLoop={server.Loop.Status}");
+                    Assert.True(server.ResponsesSent > 0);
+                }
+
+                var responders = new HashSet<IPEndPoint>();
+                byte[] bytes = new byte[1500];
+                EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                while (receiver.Available > 0)
+                {
+                    int size = receiver.ReceiveFrom(bytes, ref remote);
+                    if (size < 20 || bytes[0] != 0x01 || bytes[1] != 0x01) continue;
+                    responders.Add((IPEndPoint)remote);
+                    output.WriteLine($"Colliding socket received STUN response from {remote} txid={Convert.ToHexString(bytes.AsSpan(8, 12))}");
+                }
+
+                Assert.Equal(NatType.Unknown, type);
+                Assert.All(servers, server => Assert.Contains(server.LocalEndPoint, responders));
+                return;
+            }
+
+            Assert.Fail("No wildcard-bind collision in 512 attempts with 768 IPv4 loopback ports held");
+        }
+        finally
+        {
+            foreach (Socket socket in held.Values) socket.Dispose();
+        }
+    }
+
+    private sealed class UncontendedPortException : Exception;
 
     [Fact]
     public async Task Detect_EveryServerSeesSameMapping_Cone()
@@ -16,10 +95,30 @@ public sealed class NatDetectorTests
         using FakeStunServer s2 = new();
         using FakeStunServer s3 = new();
 
-        NatType type = await NatDetector.DetectAsync([s1.LocalEndPoint, s2.LocalEndPoint, s3.LocalEndPoint])
-            .WaitAsync(Timeout);
+        long started = Stopwatch.GetTimestamp();
+        var diagnostic = new ConcurrentQueue<string>();
+        try
+        {
+            NatType type = await NatDetector.DetectAsync([s1.LocalEndPoint, s2.LocalEndPoint, s3.LocalEndPoint],
+                    message => diagnostic.Enqueue($"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms {message}"), default)
+                .WaitAsync(Timeout);
 
-        Assert.Equal(NatType.Cone, type);
+            Assert.Equal(NatType.Cone, type);
+        }
+        catch
+        {
+            foreach (FakeStunServer server in new[] { s1, s2, s3 })
+            {
+                output.WriteLine($"Fake STUN {server.LocalEndPoint}: requests={Volatile.Read(ref server.RequestsSeen)} responses={Volatile.Read(ref server.ResponsesSent)} receiveLoop={server.Loop.Status} error={server.Loop.Exception?.InnerException}");
+            }
+
+            foreach (string entry in diagnostic)
+            {
+                output.WriteLine(entry);
+            }
+
+            throw;
+        }
     }
 
     [Fact]

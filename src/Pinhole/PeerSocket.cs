@@ -14,8 +14,14 @@ public sealed class PeerSocket : IDisposable
     private readonly PeerState _s;
 
     public PeerSocket(ulong nodeId, IPEndPoint? bind = null)
+        : this(nodeId, bind, null)
+    {
+    }
+
+    internal PeerSocket(ulong nodeId, IPEndPoint? bind, Action<string>? diagnostic)
     {
         _s = PeerEngine.CreateState(nodeId, bind);
+        _s.Diagnostic = diagnostic;
         PeerEngine.Start(_s);
     }
 
@@ -72,6 +78,7 @@ internal sealed class PeerState
     public readonly SemaphoreSlim StunGate = new(1, 1);
     public byte[]? StunTxid;
     public TaskCompletionSource<IPEndPoint>? StunResult;
+    public Action<string>? Diagnostic;
 }
 
 internal static class PeerEngine
@@ -264,6 +271,7 @@ internal static class PeerEngine
             while (true)
             {
                 s.Udp.SendTo(req, SocketFlags.None, ToWire(server));
+                s.Diagnostic?.Invoke($"Sent request to {server} txid={Convert.ToHexString(req.AsSpan(8))}");
                 try
                 {
                     return await s.StunResult.Task.WaitAsync(interval, deadline.Token).ConfigureAwait(false);
@@ -286,6 +294,11 @@ internal static class PeerEngine
 
     private static void OnStun(PeerState s, SocketAddress remote, ReadOnlySpan<byte> frame)
     {
+        if (s.Diagnostic is { } diagnostic && frame.Length >= 20)
+        {
+            diagnostic($"Received STUN frame txid={Convert.ToHexString(frame.Slice(8, 12))} expected={Convert.ToHexString(s.StunTxid ?? [])}");
+        }
+
         if (frame.Length < 20
             || BinaryPrimitives.ReadUInt32BigEndian(frame[4..]) != StunCookie
             || s.StunTxid is not { } txid
@@ -373,6 +386,8 @@ internal static class PeerEngine
         byte[] buf = new byte[2048];
         var remote = new SocketAddress(AddressFamily.InterNetworkV6);
         int addressCapacity = remote.Size;
+        int receiveErrors = 0;
+        s.Diagnostic?.Invoke("Detector receive loop started");
         while (!s.Shutdown.IsCancellationRequested)
         {
             int n;
@@ -389,8 +404,13 @@ internal static class PeerEngine
             {
                 return;
             }
-            catch (SocketException)
+            catch (SocketException ex)
             {
+                if (s.Diagnostic is { } diagnostic && ++receiveErrors <= 64)
+                {
+                    diagnostic($"Detector receive socket error {ex.SocketErrorCode} ({ex.NativeErrorCode})");
+                }
+
                 continue;
             }
 
@@ -399,6 +419,7 @@ internal static class PeerEngine
                 continue;
             }
 
+            s.Diagnostic?.Invoke($"Detector read {n} bytes, first byte 0x{buf[0]:x2}, address family {remote.Family}");
             SystemUdpSocket.NormalizeReceivedAddress(remote);
 
             if (buf[0] < 0x20)
