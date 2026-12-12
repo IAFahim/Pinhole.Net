@@ -17,9 +17,11 @@ run_lab() {
     local status=0
     local work="$scratch/$2"
     local evidence="$output/$2"
-    PINHOLE_PATCHBAY_BREAK_PATH=$1 patchbay run "$suite/scenarios/real-sockets.toml" --no-build --verbose \
+    PINHOLE_PATCHBAY_BREAK_PATH=$1 patchbay run "$suite/scenarios/real-sockets.toml" \
+        "$suite/scenarios/turn.toml" "$suite/scenarios/lifecycle.toml" --no-build --verbose \
         --timeout 65s --work-dir "$work" \
         --binary "network:path:$suite/network.sh" \
+        --binary "lab:path:$suite/lab.sh" \
         --binary "peer:path:$scratch/peer/Pinhole.Patchbay" \
         --binary "iroh:path:$(command -v iroh-relay)" \
         --binary "turn-key:path:$scratch/turn-key" || status=$?
@@ -49,6 +51,19 @@ case "$mode" in
                 any(.[]; .name == "fault_drops" and .packets > 0)
             ' "$evidence" > /dev/null
             echo "$scenario rejected the planted break (dial timeout and kernel fault drops)."
+        done
+        for scenario in turn-udp turn-tcp turn-tls; do
+            evidence="$scratch/broken/latest/$scenario"
+            jq -se 'any(.[]; .result == "fail" and .role == "dialer" and .phase == "data" and .error == "TimeoutException")' \
+                "$evidence/device.dialer.dialer.stdout.log" > /dev/null
+            jq -e '.fault_drops.packets > 0' "$evidence/device.dialer.dialer-evidence.stdout.log" > /dev/null
+            echo "$scenario rejected the planted break (echo timeout and kernel fault drops)."
+        done
+        for scenario in relay-outage route-change; do
+            evidence="$scratch/broken/latest/$scenario/device.dialer.dialer.stdout.log"
+            jq -se 'any(.[]; .phase == "initial") and any(.[]; .result == "fail" and .role == "dialer" and
+                .phase == "afterChange" and .detail == "Echo payload mismatch.")' "$evidence" > /dev/null
+            echo "$scenario rejected the planted break (corrupted echo after the live change)."
         done
         ;;
     break)

@@ -1,0 +1,179 @@
+[matrix]
+scenario = ["relay-outage", "route-change"]
+
+[matrix.params.scenario]
+relay-outage = { topology = "moderate", outage = "true", rebind = "false" }
+route-change = { topology = "wan-change", outage = "false", rebind = "true" }
+
+[sim]
+name = "${matrix.scenario}"
+topology = "${matrix.topology}"
+
+[[step]]
+action = "gen-file"
+id = "exchange"
+content = ""
+
+[[step]]
+action = "gen-certs"
+id = "tls"
+device = "services"
+
+[[step]]
+action = "gen-file"
+id = "relay-config"
+content = '''
+http_bind_addr = "0.0.0.0:8080"
+enable_metrics = false
+enable_quic_addr_discovery = false
+[tls]
+https_bind_addr = "0.0.0.0:8443"
+cert_mode = "Manual"
+manual_cert_path = "${tls.cert_pem_path}"
+manual_key_path = "${tls.key_pem_path}"
+'''
+
+[[step]]
+action = "set-default-route"
+when = "${matrix.rebind}"
+device = "dialer"
+to = "eth0"
+
+[[step]]
+action = "link-down"
+when = "${matrix.rebind}"
+device = "dialer"
+interface = "eth1"
+
+[[step]]
+action = "spawn"
+id = "coturn"
+when = "${matrix.rebind}"
+device = "services"
+cmd = ["bash", "${binary.network}", "turn", "$NETSIM_IP_SERVICES", "${binary.turn-key}", "${exchange.path}"]
+
+[[step]]
+action = "spawn"
+id = "iroh"
+device = "services"
+cmd = ["bash", "${binary.lab}", "relay", "${binary.iroh}", "${relay-config.path}", "${exchange.path}"]
+
+[[step]]
+action = "run"
+id = "rebind-ready"
+when = "${matrix.rebind}"
+device = "services"
+cmd = ["bash", "${binary.network}", "ready", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}"]
+
+[[step]]
+action = "run"
+id = "relay-ready"
+when = "${matrix.outage}"
+device = "services"
+cmd = ["bash", "${binary.lab}", "relay-ready", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}"]
+
+[[step]]
+action = "spawn"
+id = "host"
+device = "host"
+parser = "ndjson"
+cmd = ["bash", "${binary.lab}", "peer", "${tls.cert_pem_path}", "${binary.peer}", "host", "${matrix.scenario}", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
+
+[step.captures.ready]
+match = { phase = "ready" }
+pick = ".role"
+
+[[step]]
+action = "spawn"
+id = "dialer"
+device = "dialer"
+parser = "ndjson"
+requires = ["host.ready"]
+cmd = ["bash", "${binary.lab}", "peer", "${tls.cert_pem_path}", "${binary.peer}", "dialer", "${matrix.scenario}", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
+
+[step.captures.initial]
+match = { phase = "initial" }
+pick = ".path"
+
+[step.captures.result]
+pick = ".result"
+
+[[step]]
+action = "run"
+id = "stop-active-relay"
+when = "${matrix.outage}"
+device = "services"
+requires = ["dialer.initial"]
+cmd = ["bash", "${binary.lab}", "stop-relay", "${exchange.path}"]
+
+[[step]]
+action = "wait-for"
+id = "iroh"
+when = "${matrix.outage}"
+timeout = "5s"
+
+[[step]]
+action = "wait"
+when = "${matrix.outage}"
+duration = "1s"
+
+[[step]]
+action = "spawn"
+id = "iroh-restarted"
+when = "${matrix.outage}"
+device = "services"
+cmd = ["bash", "${binary.lab}", "relay", "${binary.iroh}", "${relay-config.path}", "${exchange.path}"]
+
+[[step]]
+action = "run"
+id = "replacement-ready"
+when = "${matrix.outage}"
+device = "services"
+cmd = ["bash", "${binary.lab}", "relay-ready", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}"]
+
+[[step]]
+action = "run"
+id = "initial-route"
+when = "${matrix.rebind}"
+device = "dialer"
+requires = ["dialer.initial"]
+cmd = ["bash", "${binary.lab}", "initial-route", "$NETSIM_IP_SERVICES"]
+
+[[step]]
+action = "link-up"
+when = "${matrix.rebind}"
+device = "dialer"
+interface = "eth1"
+
+[[step]]
+action = "set-default-route"
+when = "${matrix.rebind}"
+device = "dialer"
+to = "eth1"
+
+[[step]]
+action = "link-down"
+when = "${matrix.rebind}"
+device = "dialer"
+interface = "eth0"
+
+[[step]]
+action = "run"
+id = "route-evidence"
+when = "${matrix.rebind}"
+device = "dialer"
+cmd = ["bash", "${binary.lab}", "route-evidence", "$NETSIM_IP_SERVICES", "${exchange.path}"]
+
+[[step]]
+action = "wait-for"
+id = "dialer"
+timeout = "20s"
+
+[[step]]
+action = "wait-for"
+id = "host"
+timeout = "5s"
+
+[[step]]
+action = "assert"
+check = "dialer.result == pass"

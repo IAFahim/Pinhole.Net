@@ -3,6 +3,9 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Pinhole;
 
+if (args is ["extended", .. var scenarioArgs])
+    return await ExtendedScenario.RunAsync(scenarioArgs);
+
 const int rounds = 3;
 if (args is not ["host" or "dialer", "direct" or "relay", _, _, _, _])
 {

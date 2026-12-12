@@ -1,0 +1,115 @@
+[matrix]
+scenario = ["turn-udp", "turn-tcp", "turn-tls"]
+
+[sim]
+name = "${matrix.scenario}"
+topology = "moderate"
+
+[[step]]
+action = "gen-file"
+id = "exchange"
+content = ""
+
+[[step]]
+action = "gen-certs"
+id = "tls"
+device = "services"
+
+[[step]]
+action = "spawn"
+id = "coturn"
+device = "services"
+cmd = ["bash", "${binary.lab}", "turn-server", "${matrix.scenario}", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}", "${tls.key_pem_path}", "${binary.turn-key}", "${exchange.path}"]
+
+[[step]]
+action = "run"
+id = "turn-ready"
+device = "services"
+cmd = ["bash", "${binary.lab}", "turn-ready", "${matrix.scenario}", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}"]
+
+[[step]]
+action = "run"
+id = "host-firewall"
+device = "host"
+cmd = ["bash", "${binary.lab}", "turn-firewall", "${matrix.scenario}", "$NETSIM_IP_SERVICES"]
+
+[[step]]
+action = "run"
+id = "dialer-firewall"
+device = "dialer"
+cmd = ["bash", "${binary.lab}", "turn-firewall", "${matrix.scenario}", "$NETSIM_IP_SERVICES"]
+
+[[step]]
+action = "spawn"
+id = "host"
+device = "host"
+parser = "ndjson"
+cmd = ["bash", "${binary.lab}", "peer", "${tls.cert_pem_path}", "${binary.peer}", "host", "${matrix.scenario}", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
+
+[step.captures.ready]
+match = { phase = "ready" }
+pick = ".role"
+
+[step.captures.connected]
+match = { phase = "connected" }
+pick = ".path"
+
+[[step]]
+action = "spawn"
+id = "dialer"
+device = "dialer"
+parser = "ndjson"
+requires = ["host.ready"]
+cmd = ["bash", "${binary.lab}", "peer", "${tls.cert_pem_path}", "${binary.peer}", "dialer", "${matrix.scenario}", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
+
+[step.captures.connected]
+match = { phase = "connected" }
+pick = ".path"
+
+[step.captures.result]
+pick = ".result"
+
+[[step]]
+action = "run"
+id = "host-reset-counters"
+device = "host"
+requires = ["host.connected", "dialer.connected"]
+cmd = ["bash", "${binary.lab}", "turn-reset"]
+
+[[step]]
+action = "run"
+id = "dialer-reset-counters"
+device = "dialer"
+cmd = ["bash", "${binary.lab}", "turn-reset"]
+
+[[step]]
+action = "run"
+id = "start-data"
+device = "dialer"
+cmd = ["bash", "${binary.lab}", "turn-start", "${matrix.scenario}", "$NETSIM_IP_SERVICES", "${exchange.path}"]
+
+[[step]]
+action = "wait-for"
+id = "dialer"
+timeout = "15s"
+
+[[step]]
+action = "wait-for"
+id = "host"
+timeout = "5s"
+
+[[step]]
+action = "run"
+id = "dialer-evidence"
+device = "dialer"
+cmd = ["bash", "${binary.lab}", "turn-evidence"]
+
+[[step]]
+action = "run"
+id = "host-evidence"
+device = "host"
+cmd = ["bash", "${binary.lab}", "turn-evidence"]
+
+[[step]]
+action = "assert"
+checks = ["host.connected == Relay", "dialer.connected == Relay", "dialer.result == pass"]
