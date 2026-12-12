@@ -282,6 +282,8 @@ public sealed class BlobRunTransferTests
             first.Checkpoint();
             Assert.Equal(1, first.CheckpointWrites);
             first.Abandon();
+            string statePath = Path.Combine(target + ".pinhole-part", "state");
+            byte[] savedState = File.ReadAllBytes(statePath);
 
             var resumed = new BlobClient.FileSink(target, root);
             resumed.UseVerifiedRuns();
@@ -290,6 +292,9 @@ public sealed class BlobRunTransferTests
             Assert.Equal(128, resumed.Applied);
             Assert.Equal(0, resumed.RehashedPrefixChunks);
             Assert.True(resumed.RunCommitted(0) && resumed.RunCommitted(1) && !resumed.RunCommitted(2));
+            resumed.Checkpoint();
+            Assert.Equal(0, resumed.CheckpointWrites);
+            Assert.Equal(savedState, File.ReadAllBytes(statePath));
             resumed.Reject();
         }
         finally
