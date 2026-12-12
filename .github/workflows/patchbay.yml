@@ -48,8 +48,11 @@ jobs:
           SUMS
           tar -xzf patchbay.tar.gz
           tar -xzf iroh-relay.tar.gz
-          dirname "$(find "$tools_dir" -type f -name patchbay -print -quit)" >> "$GITHUB_PATH"
-          dirname "$(find "$tools_dir" -type f -name iroh-relay -print -quit)" >> "$GITHUB_PATH"
+          mv patchbay-x86_64-unknown-linux-musl patchbay
+          iroh_bin=$(find "$tools_dir" -type f -name iroh-relay -print -quit)
+          test -x "$tools_dir/patchbay"
+          test -x "$iroh_bin"
+          printf '%s\n' "$tools_dir" "$(dirname "$iroh_bin")" >> "$GITHUB_PATH"
       - name: Verify real routes and detect each planted break
         env:
           BREAK_PATH: ${{ inputs.break_path }}
