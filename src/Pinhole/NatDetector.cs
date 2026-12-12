@@ -40,40 +40,48 @@ public static class NatDetector
 
     [SuppressMessage("ApiDesign", "RS0026", Justification = "These existing optional cancellation-token overloads must retain their published source and reflection contracts.")]
     public static async Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers, CancellationToken ct = default)
-        => await DetectAsync(servers, null, ct).ConfigureAwait(false);
-
-    internal static async Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers, Action<string>? diagnostic, CancellationToken ct)
     {
         if (servers.Count < 2)
         {
             return NatType.Unknown;
         }
 
-        using var socket = new PeerSocket(0x4E, null, diagnostic);
-        diagnostic?.Invoke($"Detector socket bound to port {socket.LocalPort}");
-        var seen = new List<IPEndPoint>();
-        foreach (IPEndPoint server in servers)
+        PeerSocket? ipv4 = null;
+        PeerSocket? ipv6 = null;
+        var seenV4 = new List<IPEndPoint>();
+        var seenV6 = new List<IPEndPoint>();
+        try
         {
-            IPEndPoint mapped;
-            try
+            foreach (IPEndPoint server in servers)
             {
+                bool useIpv4 = server.AddressFamily == AddressFamily.InterNetwork || server.Address.IsIPv4MappedToIPv6;
+                PeerSocket socket = useIpv4
+                    ? ipv4 ??= new PeerSocket(0x4E, AddressFamily.InterNetwork)
+                    : ipv6 ??= new PeerSocket(0x4E, AddressFamily.InterNetworkV6);
 
-                using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                probeCts.CancelAfter(TimeSpan.FromSeconds(3));
-                mapped = await socket.ProbeStunAsync(server, probeCts.Token).ConfigureAwait(false);
+                try
+                {
+                    using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    probeCts.CancelAfter(TimeSpan.FromSeconds(3));
+                    IPEndPoint mapped = await socket.ProbeStunAsync(server, probeCts.Token).ConfigureAwait(false);
+                    (useIpv4 ? seenV4 : seenV6).Add(mapped);
+                }
+                catch (Exception ex) when (ex is SocketException or TimeoutException or OperationCanceledException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                }
             }
-            catch (Exception ex) when (ex is SocketException or TimeoutException or OperationCanceledException)
-            {
-                diagnostic?.Invoke($"Probe {server} ended with {ex.GetType().Name}: {ex.Message}");
-                ct.ThrowIfCancellationRequested();
-                continue;
-            }
-
-            seen.Add(mapped);
-            diagnostic?.Invoke($"Probe {server} accepted mapping {mapped}");
+        }
+        finally
+        {
+            ipv6?.Dispose();
+            ipv4?.Dispose();
         }
 
-        return Classify(seen);
+        NatType v4 = Classify(seenV4);
+        NatType v6 = Classify(seenV6);
+        if (v4 == NatType.Symmetric || v6 == NatType.Symmetric) return NatType.Symmetric;
+        return v4 == NatType.Cone || v6 == NatType.Cone ? NatType.Cone : NatType.Unknown;
     }
 
     internal static NatType Classify(IReadOnlyList<IPEndPoint> observations)

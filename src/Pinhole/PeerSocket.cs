@@ -18,10 +18,14 @@ public sealed class PeerSocket : IDisposable
     {
     }
 
-    internal PeerSocket(ulong nodeId, IPEndPoint? bind, Action<string>? diagnostic)
+    internal PeerSocket(ulong nodeId, AddressFamily family)
+        : this(nodeId, null, family)
     {
-        _s = PeerEngine.CreateState(nodeId, bind);
-        _s.Diagnostic = diagnostic;
+    }
+
+    private PeerSocket(ulong nodeId, IPEndPoint? bind, AddressFamily? family)
+    {
+        _s = PeerEngine.CreateState(nodeId, bind, family);
         PeerEngine.Start(_s);
     }
 
@@ -31,7 +35,9 @@ public sealed class PeerSocket : IDisposable
 
     public IPEndPoint? PublicAddress => _s.PublicAddress;
 
-    public IPEndPoint? Peer => _s.PeerSa is { } sa ? (IPEndPoint)new IPEndPoint(IPAddress.IPv6Any, 0).Create(sa) : null;
+    public IPEndPoint? Peer => _s.PeerSa is { } sa
+        ? (IPEndPoint)new IPEndPoint(sa.Family == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any, 0).Create(sa)
+        : null;
 
     public TimeSpan? LastRtt => _s.LastRtt;
 
@@ -78,7 +84,6 @@ internal sealed class PeerState
     public readonly SemaphoreSlim StunGate = new(1, 1);
     public byte[]? StunTxid;
     public TaskCompletionSource<IPEndPoint>? StunResult;
-    public Action<string>? Diagnostic;
 }
 
 internal static class PeerEngine
@@ -113,25 +118,36 @@ internal static class PeerEngine
         return table;
     }
 
-    public static PeerState CreateState(ulong nodeId, IPEndPoint? bind)
+    public static PeerState CreateState(ulong nodeId, IPEndPoint? bind, AddressFamily? family)
     {
-        var udp = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp) { DualMode = true };
-
-        udp.ReceiveTimeout = 200;
-        udp.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveBuffer, 4 * 1024 * 1024);
-        udp.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.SendBuffer, 4 * 1024 * 1024);
-        if (OperatingSystem.IsWindows())
+        var udp = new Socket(family ?? AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp);
+        try
         {
-            const int sioUdpConnreset = -1744830452;
-            udp.IOControl(sioUdpConnreset, new byte[] { 0 }, null);
-        }
+            if (udp.AddressFamily == AddressFamily.InterNetworkV6) udp.DualMode = family is null;
 
-        udp.Bind(bind is null
-            ? new IPEndPoint(IPAddress.IPv6Any, 0)
-            : bind.Address.AddressFamily == AddressFamily.InterNetwork
-                ? new IPEndPoint(bind.Address.MapToIPv6(), bind.Port)
-                : bind);
-        return new PeerState { Udp = udp, NodeId = nodeId, Magic = BinaryPrimitives.ReadUInt64LittleEndian(RandomNumberGenerator.GetBytes(8)) };
+            udp.ReceiveTimeout = 200;
+            udp.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveBuffer, 4 * 1024 * 1024);
+            udp.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.SendBuffer, 4 * 1024 * 1024);
+            if (OperatingSystem.IsWindows())
+            {
+                const int sioUdpConnreset = -1744830452;
+                udp.IOControl(sioUdpConnreset, new byte[] { 0 }, null);
+            }
+
+            IPAddress any = family == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any;
+            if (family is null && bind?.AddressFamily == AddressFamily.InterNetwork)
+            {
+                bind = new IPEndPoint(bind.Address.MapToIPv6(), bind.Port);
+            }
+
+            udp.Bind(bind ?? new IPEndPoint(any, 0));
+            return new PeerState { Udp = udp, NodeId = nodeId, Magic = BinaryPrimitives.ReadUInt64LittleEndian(RandomNumberGenerator.GetBytes(8)) };
+        }
+        catch
+        {
+            udp.Dispose();
+            throw;
+        }
     }
 
     public static void Start(PeerState s)
@@ -151,7 +167,7 @@ internal static class PeerEngine
     {
         lock (s.Rendezvous)
         {
-            s.Rendezvous.Add(ToWire(endpoint));
+            s.Rendezvous.Add(ToWire(s, endpoint));
         }
     }
 
@@ -187,7 +203,7 @@ internal static class PeerEngine
     {
         lock (s.Candidates)
         {
-            s.Candidates.Add(ToWire(ep));
+            s.Candidates.Add(ToWire(s, ep));
         }
 
         if (Interlocked.CompareExchange(ref s.Punching, 1, 0) == 0)
@@ -196,8 +212,12 @@ internal static class PeerEngine
         }
     }
 
-    private static SocketAddress ToWire(IPEndPoint ep)
+    private static SocketAddress ToWire(PeerState s, IPEndPoint ep)
     {
+        if (s.Udp.AddressFamily == AddressFamily.InterNetwork)
+        {
+            return ep.Address.IsIPv4MappedToIPv6 ? new IPEndPoint(ep.Address.MapToIPv4(), ep.Port).Serialize() : ep.Serialize();
+        }
 
         if (ep.Address.AddressFamily == AddressFamily.InterNetwork || ep.Address.Equals(IPAddress.IPv6Any))
         {
@@ -270,8 +290,7 @@ internal static class PeerEngine
             TimeSpan interval = TimeSpan.FromMilliseconds(500);
             while (true)
             {
-                s.Udp.SendTo(req, SocketFlags.None, ToWire(server));
-                s.Diagnostic?.Invoke($"Sent request to {server} txid={Convert.ToHexString(req.AsSpan(8))}");
+                s.Udp.SendTo(req, SocketFlags.None, ToWire(s, server));
                 try
                 {
                     return await s.StunResult.Task.WaitAsync(interval, deadline.Token).ConfigureAwait(false);
@@ -294,11 +313,6 @@ internal static class PeerEngine
 
     private static void OnStun(PeerState s, SocketAddress remote, ReadOnlySpan<byte> frame)
     {
-        if (s.Diagnostic is { } diagnostic && frame.Length >= 20)
-        {
-            diagnostic($"Received STUN frame txid={Convert.ToHexString(frame.Slice(8, 12))} expected={Convert.ToHexString(s.StunTxid ?? [])}");
-        }
-
         if (frame.Length < 20
             || BinaryPrimitives.ReadUInt32BigEndian(frame[4..]) != StunCookie
             || s.StunTxid is not { } txid
@@ -384,10 +398,8 @@ internal static class PeerEngine
     private static void RecvLoop(PeerState s)
     {
         byte[] buf = new byte[2048];
-        var remote = new SocketAddress(AddressFamily.InterNetworkV6);
+        var remote = new SocketAddress(s.Udp.AddressFamily);
         int addressCapacity = remote.Size;
-        int receiveErrors = 0;
-        s.Diagnostic?.Invoke("Detector receive loop started");
         while (!s.Shutdown.IsCancellationRequested)
         {
             int n;
@@ -404,13 +416,8 @@ internal static class PeerEngine
             {
                 return;
             }
-            catch (SocketException ex)
+            catch (SocketException)
             {
-                if (s.Diagnostic is { } diagnostic && ++receiveErrors <= 64)
-                {
-                    diagnostic($"Detector receive socket error {ex.SocketErrorCode} ({ex.NativeErrorCode})");
-                }
-
                 continue;
             }
 
@@ -419,8 +426,7 @@ internal static class PeerEngine
                 continue;
             }
 
-            s.Diagnostic?.Invoke($"Detector read {n} bytes, first byte 0x{buf[0]:x2}, address family {remote.Family}");
-            SystemUdpSocket.NormalizeReceivedAddress(remote);
+            if (s.Udp.AddressFamily == AddressFamily.InterNetworkV6) SystemUdpSocket.NormalizeReceivedAddress(remote);
 
             if (buf[0] < 0x20)
             {

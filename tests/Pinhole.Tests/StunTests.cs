@@ -18,14 +18,10 @@ public sealed class FakeStunServer : IDisposable
         _udp.Bind(new IPEndPoint(ipv6 ? IPAddress.IPv6Loopback : IPAddress.Loopback, 0));
         LocalEndPoint = (IPEndPoint)_udp.LocalEndPoint!;
 
-        Loop = RunAsync();
+        _ = RunAsync();
     }
 
     public IPEndPoint LocalEndPoint { get; }
-
-    internal Task Loop { get; }
-
-    internal int ResponsesSent;
 
     public bool SendDecoyFirst { get; set; }
 
@@ -72,7 +68,6 @@ public sealed class FakeStunServer : IDisposable
             }
 
             await _udp.SendToAsync(BuildResponse(txid, mapped), SocketFlags.None, remote).ConfigureAwait(false);
-            Interlocked.Increment(ref ResponsesSent);
         }
 
         static byte[] BuildResponse(byte[] txid, IPEndPoint observed)
