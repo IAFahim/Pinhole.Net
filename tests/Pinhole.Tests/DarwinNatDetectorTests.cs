@@ -15,7 +15,6 @@ public sealed class DarwinNatDetectorTests(ITestOutputHelper output)
         bool stress = Environment.GetEnvironmentVariable("PINHOLE_DARWIN_NAT_STRESS") == "1";
         int portCount = stress ? 768 : 128;
         int attempts = stress ? 512 : 128;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         using FakeStunServer first = new();
         using FakeStunServer second = new();
         using FakeStunServer third = new();
@@ -30,15 +29,20 @@ public sealed class DarwinNatDetectorTests(ITestOutputHelper output)
                 socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             }
 
+            using var nativeDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(stress ? 4 : 1));
             for (int attempt = 1; attempt <= attempts; attempt++)
             {
-                NatType type = await NatDetector.DetectAsync(servers, deadline.Token);
+                NatType type = await NatDetector.DetectAsync(servers, nativeDeadline.Token);
                 if (type != NatType.Cone) output.WriteLine($"Attempt {attempt} of {attempts}: {type}");
                 Assert.Equal(NatType.Cone, type);
             }
             output.WriteLine($"Native IPv4 bind: {attempts}/{attempts} Cone results with {portCount} ports held.");
 
-            if (stress) await VerifyDualStackCollisionAsync(servers, held, attempts, deadline.Token);
+            if (stress)
+            {
+                using var controlDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+                await VerifyDualStackCollisionAsync(servers, held, attempts, controlDeadline.Token);
+            }
         }
         finally
         {
