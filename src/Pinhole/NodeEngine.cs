@@ -1068,7 +1068,9 @@ internal sealed partial class NodeEngine : IDisposable
         TurnClient? retired = null;
         try
         {
-            TurnClient client = await TurnClient.AllocateAsync(slot.Config.Server, slot.Config.Username, slot.Config.Credential, ct).ConfigureAwait(false);
+            TurnServerConfig config = slot.Config;
+            TurnClient client = await TurnClient.AllocateWithTransportAsync(config.Server, config.Username, config.Credential,
+                config.Transport, config.TlsServerName, ct).ConfigureAwait(false);
             client.Received += HandleRelayData;
             lock (_gate)
             {

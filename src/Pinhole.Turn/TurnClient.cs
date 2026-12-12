@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Channels;
 
 namespace Pinhole.Turn;
 
@@ -39,7 +41,9 @@ public sealed class TurnClient : IAsyncDisposable
     private static readonly TimeSpan TransactTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan PermissionRefreshEvery = TimeSpan.FromSeconds(240);
 
-    private readonly Socket _udp;
+    private readonly Socket _socket;
+    private readonly Stream? _stream;
+    private readonly Channel<byte[]>? _outgoing;
     private readonly string _username;
     private readonly string _credential;
     private readonly record struct TransactionId(ulong Prefix, uint Suffix)
@@ -67,27 +71,27 @@ public sealed class TurnClient : IAsyncDisposable
     private int _disposed;
     private Task? _refreshLoopTask;
 
-    private TurnClient(IPEndPoint server, string username, string credential)
+    private TurnClient(IPEndPoint server, string username, string credential, Socket socket, Stream? stream)
     {
         _username = username;
         _credential = credential;
         Server = server;
         Username = username;
         Credential = credential;
-        _udp = new Socket(server.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-
-        _udp.ReceiveTimeout = 200;
-        if (OperatingSystem.IsWindows())
+        _socket = socket;
+        _stream = stream;
+        LocalEndPoint = (IPEndPoint)socket.LocalEndPoint!;
+        if (stream is null)
         {
-            const int sioUdpConnreset = -1744830452;
-            _udp.IOControl(sioUdpConnreset, new byte[] { 0 }, null);
+            Thread recv = new(RecvLoop) { IsBackground = true, Name = "turn-recv" };
+            recv.Start();
         }
-
-        _udp.Bind(new IPEndPoint(server.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any, 0));
-        _udp.Connect(server);
-        LocalEndPoint = (IPEndPoint)_udp.LocalEndPoint!;
-        Thread recv = new(RecvLoop) { IsBackground = true, Name = "turn-recv" };
-        recv.Start();
+        else
+        {
+            _outgoing = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64) { SingleReader = true });
+            _ = ReadStreamAsync(stream);
+            _ = WriteStreamAsync(stream, _outgoing.Reader);
+        }
     }
 
     public IPEndPoint LocalEndPoint { get; }
@@ -106,9 +110,14 @@ public sealed class TurnClient : IAsyncDisposable
 
     public event Action<IPEndPoint, byte[]>? Received;
 
-    public static async Task<TurnClient> AllocateAsync(IPEndPoint server, string username, string credential, CancellationToken ct = default)
+    public static Task<TurnClient> AllocateAsync(IPEndPoint server, string username, string credential, CancellationToken ct = default) =>
+        AllocateWithTransportAsync(server, username, credential, TurnTransport.Udp, null, ct);
+
+    public static async Task<TurnClient> AllocateWithTransportAsync(IPEndPoint server, string username, string credential,
+        TurnTransport transport, string? tlsServerName = null, CancellationToken ct = default)
     {
-        var client = new TurnClient(server, username, credential);
+        (Socket socket, Stream? stream) = await OpenAsync(server, transport, tlsServerName, ct).ConfigureAwait(false);
+        var client = new TurnClient(server, username, credential, socket, stream);
         try
         {
             await client.Allocate(ct).ConfigureAwait(false);
@@ -119,6 +128,51 @@ public sealed class TurnClient : IAsyncDisposable
         catch
         {
             client.CloseSocket();
+            throw;
+        }
+    }
+
+    private static async Task<(Socket, Stream?)> OpenAsync(IPEndPoint server, TurnTransport transport,
+        string? tlsServerName, CancellationToken ct)
+    {
+        if (!Enum.IsDefined(transport)) throw new ArgumentOutOfRangeException(nameof(transport));
+        bool udp = transport == TurnTransport.Udp;
+        var socket = new Socket(server.AddressFamily, udp ? SocketType.Dgram : SocketType.Stream,
+            udp ? ProtocolType.Udp : ProtocolType.Tcp);
+        Stream? stream = null;
+        try
+        {
+            if (udp)
+            {
+                socket.ReceiveTimeout = 200;
+                if (OperatingSystem.IsWindows())
+                {
+                    const int sioUdpConnreset = -1744830452;
+                    socket.IOControl(sioUdpConnreset, new byte[] { 0 }, null);
+                }
+                socket.Bind(new IPEndPoint(server.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any, 0));
+                socket.Connect(server);
+                return (socket, null);
+            }
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TransactTimeout);
+            socket.NoDelay = true;
+            await socket.ConnectAsync(server, deadline.Token).ConfigureAwait(false);
+            stream = new NetworkStream(socket, ownsSocket: false);
+            if (transport == TurnTransport.Tls)
+            {
+                var tls = new SslStream(stream);
+                stream = tls;
+                var options = new SslClientAuthenticationOptions { TargetHost = tlsServerName ?? server.Address.ToString() };
+                await tls.AuthenticateAsClientAsync(options, deadline.Token).ConfigureAwait(false);
+            }
+            return (socket, stream);
+        }
+        catch
+        {
+            socket.Dispose();
+            stream?.Dispose();
             throw;
         }
     }
@@ -170,12 +224,20 @@ public sealed class TurnClient : IAsyncDisposable
     {
         try
         {
-            _udp.Send(msg);
+            SendFrame(msg);
         }
         catch (SocketException)
         {
 
         }
+    }
+
+    private void SendFrame(byte[] message)
+    {
+        if (_outgoing is null)
+            _socket.Send(message);
+        else if (!_outgoing.Writer.TryWrite(message))
+            throw new SocketException((int)(IsAlive ? SocketError.NoBufferSpaceAvailable : SocketError.NotConnected));
     }
 
     private async Task Allocate(CancellationToken ct)
@@ -398,7 +460,7 @@ public sealed class TurnClient : IAsyncDisposable
         if (!_pending.TryAdd(id, pending)) throw new InvalidOperationException("duplicate TURN transaction ID");
         try
         {
-            _udp.Send(msg);
+            SendFrame(msg);
             return await pending.Completion.Task.WaitAsync(TransactTimeout, ct).ConfigureAwait(false);
         }
         catch (TimeoutException ex) when (Volatile.Read(ref pending.IntegrityFailures) != 0)
@@ -419,7 +481,7 @@ public sealed class TurnClient : IAsyncDisposable
             int n;
             try
             {
-                n = _udp.Receive(buf);
+                n = _socket.Receive(buf);
             }
             catch (ObjectDisposedException)
             {
@@ -440,51 +502,84 @@ public sealed class TurnClient : IAsyncDisposable
                 return;
             }
 
-            if (n < 20 || BinaryPrimitives.ReadUInt32BigEndian(buf.AsSpan(4)) != Cookie
-                || BinaryPrimitives.ReadUInt16BigEndian(buf.AsSpan(2)) != n - 20 || (n & 3) != 0)
+            HandleMessage(buf, n);
+        }
+    }
+
+    private async Task ReadStreamAsync(Stream stream)
+    {
+        byte[] frame = new byte[20 + ushort.MaxValue];
+        try
+        {
+            while (!_shutdown.IsCancellationRequested)
             {
-                continue;
+                await stream.ReadExactlyAsync(frame.AsMemory(0, 20), _shutdown.Token).ConfigureAwait(false);
+                int length = BinaryPrimitives.ReadUInt16BigEndian(frame.AsSpan(2));
+                if ((frame[0] & 0xc0) != 0 || (length & 3) != 0 || BinaryPrimitives.ReadUInt32BigEndian(frame.AsSpan(4)) != Cookie)
+                    return;
+                await stream.ReadExactlyAsync(frame.AsMemory(20, length), _shutdown.Token).ConfigureAwait(false);
+                HandleMessage(frame, 20 + length);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            CloseSocket();
+        }
+    }
+
+    private async Task WriteStreamAsync(Stream stream, ChannelReader<byte[]> outgoing)
+    {
+        try
+        {
+            await foreach (byte[] message in outgoing.ReadAllAsync(_shutdown.Token).ConfigureAwait(false))
+                await stream.WriteAsync(message, _shutdown.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            CloseSocket();
+        }
+    }
+
+    private void HandleMessage(byte[] buf, int n)
+    {
+        if (n < 20 || BinaryPrimitives.ReadUInt32BigEndian(buf.AsSpan(4)) != Cookie
+            || BinaryPrimitives.ReadUInt16BigEndian(buf.AsSpan(2)) != n - 20 || (n & 3) != 0)
+            return;
+
+        ushort type = BinaryPrimitives.ReadUInt16BigEndian(buf);
+        if (type == MethodDataIndication)
+        {
+            IPEndPoint? from = null;
+            byte[]? data = null;
+            foreach ((ushort at, byte[] v) in Attributes(buf[..n]))
+            {
+                if (at == AttrXorPeerAddress && v.Length >= 8)
+                    from = DecodeAddress(v, buf.AsSpan(8, 12), true);
+                else if (at == AttrData)
+                    data = v;
             }
 
-            ushort type = BinaryPrimitives.ReadUInt16BigEndian(buf);
-            if (type == MethodDataIndication)
+            if (from is not null && data is not null)
             {
-                IPEndPoint? from = null;
-                byte[]? data = null;
-                foreach ((ushort at, byte[] v) in Attributes(buf[..n]))
-                {
-                    if (at == AttrXorPeerAddress && v.Length >= 8)
-                    {
-                        from = DecodeAddress(v, buf.AsSpan(8, 12), true);
-                    }
-                    else if (at == AttrData)
-                    {
-                        data = v;
-                    }
-                }
-
-                if (from is not null && data is not null)
-                {
-                    try
-                    {
-                        Received?.Invoke(from, data);
-                    }
-                    catch (Exception)
-                    {
-
-                    }
-                }
+                try { Received?.Invoke(from, data); }
+                catch (Exception) { }
             }
-            else
+        }
+        else
+        {
+            TransactionId id = TransactionId.Read(buf);
+            if (_pending.TryGetValue(id, out PendingRequest? pending)
+                && (type == (pending.Method | 0x0100) || type == (pending.Method | ClassError)))
             {
-                TransactionId id = TransactionId.Read(buf);
-                if (_pending.TryGetValue(id, out PendingRequest? pending)
-                    && (type == (pending.Method | 0x0100) || type == (pending.Method | ClassError)))
-                {
-                    byte[] response = buf[..n];
-                    if (TryAuthenticateResponse(response, pending, out byte[]? authenticated))
-                        pending.Completion.TrySetResult(authenticated!);
-                }
+                byte[] response = buf[..n];
+                if (TryAuthenticateResponse(response, pending, out byte[]? authenticated))
+                    pending.Completion.TrySetResult(authenticated!);
             }
         }
     }
@@ -713,7 +808,14 @@ public sealed class TurnClient : IAsyncDisposable
         {
 
             _shutdown.Cancel();
-            _udp.Dispose();
+            _socket.Dispose();
+            if (_outgoing is not null)
+            {
+                _outgoing.Writer.TryComplete();
+                _stream!.Dispose();
+                foreach (PendingRequest pending in _pending.Values)
+                    pending.Completion.TrySetException(new SocketException((int)SocketError.ConnectionReset));
+            }
         }
     }
 
