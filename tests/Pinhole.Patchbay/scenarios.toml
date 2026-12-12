@@ -1,0 +1,113 @@
+[matrix]
+scenario = ["udp-open", "udp-moderate", "udp-blocked"]
+
+[matrix.params.scenario]
+udp-open = { topology = "open", route = "direct", block_udp = "false" }
+udp-moderate = { topology = "moderate", route = "direct", block_udp = "false" }
+udp-blocked = { topology = "moderate", route = "relay", block_udp = "true" }
+
+[sim]
+name = "${matrix.scenario}"
+topology = "${matrix.topology}"
+
+[[step]]
+action = "gen-file"
+id = "exchange"
+content = ""
+
+[[step]]
+action = "gen-certs"
+id = "tls"
+device = "services"
+
+[[step]]
+action = "gen-file"
+id = "relay-config"
+content = '''
+http_bind_addr = "0.0.0.0:8080"
+enable_metrics = false
+enable_quic_addr_discovery = false
+[tls]
+https_bind_addr = "0.0.0.0:8443"
+cert_mode = "Manual"
+manual_cert_path = "${tls.cert_pem_path}"
+manual_key_path = "${tls.key_pem_path}"
+'''
+
+[[step]]
+action = "run"
+id = "services-firewall"
+when = "${matrix.block_udp}"
+device = "services"
+cmd = ["bash", "${binary.network}", "firewall", "services", "relay"]
+
+[[step]]
+action = "run"
+id = "host-firewall"
+when = "${matrix.block_udp}"
+device = "host"
+cmd = ["bash", "${binary.network}", "firewall", "host", "relay"]
+
+[[step]]
+action = "run"
+id = "dialer-firewall"
+device = "dialer"
+cmd = ["bash", "${binary.network}", "firewall", "dialer", "${matrix.route}"]
+
+[[step]]
+action = "spawn"
+id = "coturn"
+device = "services"
+cmd = ["bash", "${binary.network}", "turn", "$NETSIM_IP_SERVICES", "${binary.turn-key}", "${exchange.path}"]
+
+[[step]]
+action = "spawn"
+id = "iroh"
+device = "services"
+cmd = ["${binary.iroh}", "--config-path", "${relay-config.path}"]
+
+[[step]]
+action = "run"
+id = "services-ready"
+device = "services"
+cmd = ["bash", "${binary.network}", "ready", "$NETSIM_IP_SERVICES", "${tls.cert_pem_path}"]
+
+[[step]]
+action = "spawn"
+id = "host"
+device = "host"
+parser = "ndjson"
+cmd = ["${binary.peer}", "host", "${matrix.route}", "$NETSIM_IP_HOST", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
+env = { SSL_CERT_FILE = "${tls.cert_pem_path}" }
+
+[step.captures.ready]
+match = { phase = "ready" }
+pick = ".role"
+
+[step.captures.result]
+match = { phase = "complete" }
+pick = ".result"
+
+[[step]]
+action = "run"
+id = "dialer"
+device = "dialer"
+requires = ["host.ready"]
+cmd = ["bash", "${binary.network}", "dial", "${binary.peer}", "dialer", "${matrix.route}", "$NETSIM_IP_DIALER", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
+env = { SSL_CERT_FILE = "${tls.cert_pem_path}" }
+
+[[step]]
+action = "wait-for"
+id = "host"
+timeout = "10s"
+
+[[step]]
+action = "assert"
+check = "host.result == pass"
+
+[[step]]
+action = "run"
+id = "host-turn-drops"
+when = "${matrix.block_udp}"
+device = "host"
+cmd = ["bash", "${binary.network}", "counter", "turn_drops"]

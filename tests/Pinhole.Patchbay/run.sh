@@ -1,0 +1,61 @@
+set -euo pipefail
+
+suite=$(cd -- "$(dirname -- "$0")" && pwd)
+output=$(realpath -m "${1:-artifacts/patchbay}")
+mode=${2:-check}
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+umask 077
+openssl rand -hex 16 > "$scratch/turn-key"
+
+dotnet publish "$suite/Pinhole.Patchbay.csproj" -c Release -warnaserror -o "$scratch/peer"
+mkdir -p "$output"
+cp "$suite/scenarios.toml" "$output/"
+cp -r "$suite/topos" "$output/"
+
+run_lab() {
+    local status=0
+    local work="$scratch/$2"
+    local evidence="$output/$2"
+    PINHOLE_PATCHBAY_BREAK_PATH=$1 patchbay run "$suite/scenarios.toml" --no-build --verbose \
+        --timeout 65s --work-dir "$work" \
+        --binary "network:path:$suite/network.sh" \
+        --binary "peer:path:$scratch/peer/Pinhole.Patchbay" \
+        --binary "iroh:path:$(command -v iroh-relay)" \
+        --binary "turn-key:path:$scratch/turn-key" || status=$?
+    if [[ -d $work/latest ]]; then
+        while IFS= read -r -d '' file; do
+            relative=${file#"$work/latest/"}
+            mkdir -p "$(dirname "$evidence/$relative")"
+            cp "$file" "$evidence/$relative"
+        done < <(find -H "$work/latest" -type f \( -name 'device.*.log' -o -name 'sim.json' \
+            -o -name 'results.json' -o -name 'manifest.json' \) -print0)
+    fi
+    return "$status"
+}
+
+case "$mode" in
+    check)
+        run_lab 0 normal
+        if run_lab 1 broken; then
+            echo 'Cutting the required routes unexpectedly passed.' >&2
+            exit 1
+        fi
+        for scenario in udp-open udp-moderate udp-blocked; do
+            evidence="$output/broken/$scenario/device.dialer.dialer.stdout.log"
+            jq -se '
+                any(.[]; .result == "fail" and .role == "dialer" and
+                    .phase == "connect" and .error == "TimeoutException") and
+                any(.[]; .name == "fault_drops" and .packets > 0)
+            ' "$evidence" > /dev/null
+            echo "$scenario rejected the planted break (dial timeout and kernel fault drops)."
+        done
+        ;;
+    break)
+        run_lab 1 broken
+        ;;
+    *)
+        echo 'Expected check or break mode.' >&2
+        exit 2
+        ;;
+esac

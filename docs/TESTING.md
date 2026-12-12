@@ -166,18 +166,53 @@ operators). Every run leaves `report.json` (tool + version, socket implementatio
 protocol, duration, healed-path note) and the captured server logs under
 `$TMPDIR/pinhole-realnet/<scenario>-*/` — kept on pass and fail as evidence.
 
-### Honest division of evidence
+### Linux NAT and blocked UDP with Patchbay
+
+The `Patchbay real sockets` workflow runs three scenarios with the production
+`SystemUdpSocket` and separate Linux network namespaces:
+
+| Scenario | Required evidence |
+|---|---|
+| `udp-open` | Both peers use their STUN-observed IPv4 mappings through separate endpoint-independent mapping and filtering NATs. |
+| `udp-moderate` | Both peers use their STUN-observed IPv4 mappings through separate endpoint-independent mapping, address-and-port-dependent filtering NATs. |
+| `udp-blocked` | Both peers complete encrypted echoes over iroh WebSocket/TLS on TCP. UDP is dropped on input and output in every device namespace. Each peer's `turn_drops` counter records UDP sent to coturn's port, and neither peer obtains a TURN allocation. |
+
+Each peer checks the authenticated peer and selected path during three echoed
+datagrams. The direct scenarios use iroh for introduction and coturn for STUN.
+The blocked scenario keeps direct UDP and the configured UDP TURN server in play
+while nftables drops those packets. All servers are local to the lab.
+
+On Ubuntu 24.04 x64, use the workflow's pinned Patchbay CLI (upstream commit
+`c4147e142136249933a868337e8f3c6bf4bdd18f`), iroh-relay `1.3.0`, and coturn
+`4.6.1-1build4`. Put their binaries on `PATH` alongside .NET 10, `ip`, `tc`,
+`ss`, `nft`, `curl`, `jq`, and `openssl`. Patchbay needs unprivileged user
+namespaces with network administration capabilities. The Ubuntu runner enables
+them with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+The rolling Patchbay download is checked against the pinned archive SHA-256.
+
+```sh
+bash tests/Pinhole.Patchbay/run.sh
+```
+
+The command repeats the scenarios with nftables cutting the dialer's direct
+UDP path or its TCP relay path. It requires a connection timeout and a positive
+fault-drop counter in each repeat. To run solely with the cuts and get a failing
+exit status, use `bash tests/Pinhole.Patchbay/run.sh artifacts/patchbay break` or
+dispatch the workflow with `break_path` enabled. Patchbay owns namespace and
+process cleanup. The script removes scratch tickets, keys, and binaries and
+retains scenario TOML, peer JSON output, firewall counters, and tool logs in
+`artifacts/patchbay/`.
+
+### Evidence scope
 
 - **Real**: the relay/TURN protocol interop above, plus every plain loopback test in the
   suite (those have always used real kernel sockets — direct path, real UDP).
 - **Virtual (portable, every OS)**: NAT matrix physics, loss/delay shaping, blocked-UDP
   hotels, CGNAT hairpin — the topology lab above, which can force topologies a
   loopback machine physically cannot.
-- **Root-gated, documented gap**: full kernel-level NAT/firewall/impairment matrices
-  (Linux namespaces via the Patchbay CLI, or `ip/nft/tc`) are not yet wired into the C#
-  harness; the scenarios exist virtually and the tools are external, so the remaining
-  work is a TOML scenario set + runner permissions (needs `CAP_NET_ADMIN`), no new
-  simulator. A Linux-namespace run will never be reported as Windows/macOS validation.
+- **Linux namespaces**: the Patchbay subset covers two IPv4 NAT configurations
+  and UDP-blocked TLS fallback. The broader kernel impairment matrix and
+  Windows, macOS, and mobile network validation remain separate work.
 
 ## #29 — rediscovery (persistent identity, signed address records)
 
