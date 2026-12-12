@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Org.BouncyCastle.Crypto.Digests;
 using Pinhole.Blobs;
+using Pinhole.Wire;
 using Xunit;
 
 namespace Pinhole.Tests;
@@ -61,6 +62,19 @@ public sealed class Blake3Tests
 
         byte[] root = Blake3.Hash([]);
         Assert.Equal("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262", Convert.ToHexString(root).ToLowerInvariant());
+    }
+
+    [Fact]
+    public void EmptyInput_HasOneHashChunkButNoDataChunks()
+    {
+        var tree = new Blake3.Tree();
+        tree.Update([]);
+
+        Assert.Equal(Blake3.Hash([]), tree.RootHash());
+        Assert.Equal(0, tree.TotalBytes);
+        Assert.Equal(1, tree.ChunkCount);
+        Assert.Empty(tree.ChunkCvs);
+        Assert.Equal(0, BlobFrameCodec.ChunkCount(tree.TotalBytes));
     }
 
     [Fact]
