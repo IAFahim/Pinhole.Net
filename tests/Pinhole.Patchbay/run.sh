@@ -8,16 +8,16 @@ trap 'rm -rf -- "$scratch"' EXIT
 umask 077
 openssl rand -hex 16 > "$scratch/turn-key"
 
-dotnet publish "$suite/Pinhole.Patchbay.csproj" -c Release -warnaserror -o "$scratch/peer"
+dotnet publish "$suite/Pinhole.Patchbay.csproj" -c Release -r linux-x64 --no-self-contained \
+    -p:PublishSingleFile=true -warnaserror -o "$scratch/peer"
 mkdir -p "$output"
-cp "$suite/scenarios.toml" "$output/"
-cp -r "$suite/topos" "$output/"
+cp -r "$suite/scenarios" "$suite/topos" "$output/"
 
 run_lab() {
     local status=0
     local work="$scratch/$2"
     local evidence="$output/$2"
-    PINHOLE_PATCHBAY_BREAK_PATH=$1 patchbay run "$suite/scenarios.toml" --no-build --verbose \
+    PINHOLE_PATCHBAY_BREAK_PATH=$1 patchbay run "$suite/scenarios/real-sockets.toml" --no-build --verbose \
         --timeout 65s --work-dir "$work" \
         --binary "network:path:$suite/network.sh" \
         --binary "peer:path:$scratch/peer/Pinhole.Patchbay" \
@@ -42,7 +42,7 @@ case "$mode" in
             exit 1
         fi
         for scenario in udp-open udp-moderate udp-blocked; do
-            evidence="$output/broken/$scenario/device.dialer.dialer.stdout.log"
+            evidence="$scratch/broken/latest/$scenario/device.dialer.dialer.stdout.log"
             jq -se '
                 any(.[]; .result == "fail" and .role == "dialer" and
                     .phase == "connect" and .error == "TimeoutException") and
