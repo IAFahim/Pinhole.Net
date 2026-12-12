@@ -39,6 +39,24 @@ public sealed class BottleneckTests(ITestOutputHelper output)
             {
                 result = await DownloadAsync(lab, server, dir, transfer, stats).WaitAsync(FlowBudget);
             }
+            catch
+            {
+                try
+                {
+                    string tail;
+                    lock (timeline)
+                    {
+                        tail = string.Join(Environment.NewLine, timeline.TakeLast(80));
+                    }
+
+                    output.WriteLine($"Download failed. Controller timeline:{Environment.NewLine}{tail}");
+                }
+                catch
+                {
+                }
+
+                throw;
+            }
             finally
             {
                 sw.Stop();
