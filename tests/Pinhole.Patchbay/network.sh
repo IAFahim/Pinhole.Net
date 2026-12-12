@@ -35,7 +35,7 @@ NFT
         exec turnserver -n --listening-ip="$2" --relay-ip="$2" --listening-port=3478 \
             --realm=pinhole.patchbay --lt-cred-mech --user="pinhole:$(<"$3")" \
             --no-cli --no-tcp --no-tls --no-dtls --no-multicast-peers --relay-threads=1 \
-            --pidfile="$4.turn.pid" --log-file=stdout
+            --userdb="$4.turn.sqlite" --pidfile="$4.turn.pid" --log-file=stdout
         ;;
     ready)
         for attempt in {1..20}; do
@@ -48,8 +48,12 @@ NFT
         echo 'The local coturn UDP or iroh TLS listener did not become ready.' >&2
         exit 1
         ;;
-    dial)
-        shift
+    peer)
+        export SSL_CERT_FILE=$2
+        shift 2
+        if [[ $2 == host ]]; then
+            exec "$@"
+        fi
         status=0
         "$@" || status=$?
         if [[ $3 == relay ]]; then

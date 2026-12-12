@@ -77,8 +77,7 @@ action = "spawn"
 id = "host"
 device = "host"
 parser = "ndjson"
-cmd = ["${binary.peer}", "host", "${matrix.route}", "$NETSIM_IP_HOST", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
-env = { SSL_CERT_FILE = "${tls.cert_pem_path}" }
+cmd = ["bash", "${binary.network}", "peer", "${tls.cert_pem_path}", "${binary.peer}", "host", "${matrix.route}", "$NETSIM_IP_HOST", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
 
 [step.captures.ready]
 match = { phase = "ready" }
@@ -93,8 +92,7 @@ action = "run"
 id = "dialer"
 device = "dialer"
 requires = ["host.ready"]
-cmd = ["bash", "${binary.network}", "dial", "${binary.peer}", "dialer", "${matrix.route}", "$NETSIM_IP_DIALER", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
-env = { SSL_CERT_FILE = "${tls.cert_pem_path}" }
+cmd = ["bash", "${binary.network}", "peer", "${tls.cert_pem_path}", "${binary.peer}", "dialer", "${matrix.route}", "$NETSIM_IP_DIALER", "$NETSIM_IP_SERVICES", "${exchange.path}", "${binary.turn-key}"]
 
 [[step]]
 action = "wait-for"
