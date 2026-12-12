@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Pinhole;
@@ -21,6 +22,7 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
     private string _phase = "bind";
     private Stopwatch? _transition;
     private PinholeConnectionState? _failureState;
+    private int _sendRejections;
 
     public static Task<int> RunAsync(string[] args) => args is ["host" or "dialer", _, _, _, _]
         ? new ExtendedScenario(args[0], args[1], IPAddress.Parse(args[2]), args[3], args[4]).RunAsync()
@@ -95,7 +97,7 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
         {
             Emit(new { phase = _phase, role, result = "fail", error = error.GetType().Name,
                 detail = (error as ScenarioFailure)?.Message, elapsedMs = _transition?.ElapsedMilliseconds,
-                state = _failureState?.ToString() });
+                state = _failureState?.ToString(), sendRejections = _sendRejections });
             return 1;
         }
         finally
@@ -128,11 +130,11 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
             {
                 byte[] damaged = payload.ToArray();
                 damaged[^1] ^= 1;
-                connection.Send(damaged);
+                TrySend(connection, damaged, recovering: true);
             }
             else
             {
-                connection.Send(payload.Span);
+                TrySend(connection, payload.Span, recovering: _turn is null && payload.Span[0] == 1);
             }
         }
     }
@@ -165,7 +167,7 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
         Emit(new { phase = "complete", role, result = "pass", path = path.Kind.ToString(),
             protocol = _turn?.ToString() ?? (_routeChange ? "udp" : "iroh-wss/tcp"),
             socket = "SystemUdpSocket", encrypted = connection.IsEncrypted, echoes,
-            elapsedMs = _transition?.ElapsedMilliseconds, remote = path.Remote?.ToString() });
+            elapsedMs = _transition?.ElapsedMilliseconds, remote = path.Remote?.ToString(), sendRejections = _sendRejections });
     }
 
     private PinholePath CheckPath(PinholeConnection connection, ConnectionString peer)
@@ -185,7 +187,7 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
         while (!File.Exists($"{exchange}.{signal}")) await Task.Delay(20, ct);
     }
 
-    private static async Task ExchangeAsync(PinholeConnection connection, byte stage, byte round, int size, TimeSpan timeout, CancellationToken ct)
+    private async Task ExchangeAsync(PinholeConnection connection, byte stage, byte round, int size, TimeSpan timeout, CancellationToken ct)
     {
         byte[] message = RandomNumberGenerator.GetBytes(size);
         message[0] = stage;
@@ -193,7 +195,7 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
         Stopwatch elapsed = Stopwatch.StartNew();
         while (elapsed.Elapsed < timeout)
         {
-            connection.Send(message);
+            TrySend(connection, message, recovering: stage == 1);
             using var receive = CancellationTokenSource.CreateLinkedTokenSource(ct);
             receive.CancelAfter(TimeSpan.FromMilliseconds(200));
             try
@@ -212,6 +214,26 @@ sealed class ExtendedScenario(string role, string scenario, IPAddress services, 
             }
         }
         throw new TimeoutException("The logical connection did not echo within the scenario deadline.");
+    }
+
+    private void TrySend(PinholeConnection connection, ReadOnlySpan<byte> payload, bool recovering)
+    {
+        try
+        {
+            connection.Send(payload);
+        }
+        catch (Exception error) when (recovering && (error is SocketException || error is InvalidOperationException
+            {
+                Message: "connection is not open yet" or "connection is dead: no usable path (call RoamNowAsync to recover)" or "no usable path",
+            }))
+        {
+            if (++_sendRejections == 1)
+            {
+                string detail = error is SocketException socket ? socket.SocketErrorCode.ToString() : error.Message;
+                Emit(new { phase = "send-rejected", role, error = error.GetType().Name, detail,
+                    state = connection.State.ToString(), elapsedMs = _transition?.ElapsedMilliseconds });
+            }
+        }
     }
 
     private static void Emit(object evidence) => Console.WriteLine(JsonSerializer.Serialize(evidence));

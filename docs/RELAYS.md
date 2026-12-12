@@ -35,8 +35,16 @@ turnserver -n --lt-cred-mech -u myapp:s3cret -p 3478 --no-tls --no-dtls
 Configure it on every peer: `new PinholeOptions { Relays = [new TurnServerConfig(ep, "myapp", "s3cret")] }`.
  TURN servers are configured by IP:port by design — add `stale-nonce` and quota options
 (`--stale-nonce`, `--total-quota`, `--user-quota`) to taste; the client adopts rotated
-nonces. UDP 3478 must be open, and the relay port range (default 49152–65535) must be
-open *inbound* for relayed traffic — that range is how peers reach each other.
+nonces. The UDP relay port range (default 49152–65535) must be open inbound for
+relayed traffic.
+
+The client connects to coturn over UDP by default, typically on port 3478.
+Set `TurnServerConfig.Transport` to `TurnTransport.Tcp` for plain TCP or
+`TurnTransport.Tls` for TLS over TCP. Point the endpoint at coturn's corresponding
+listener, typically TCP 3478 or TLS 5349. The TLS client uses the system trust
+store and verifies `TlsServerName` when supplied, or the endpoint IP when it is
+omitted. All three transports use a UDP allocation on the relay and report
+`PathKind.Relay`. [TURN transport specification](https://www.rfc-editor.org/rfc/rfc8656.html)
 
 **iroh-relay** — for the HTTPS/WebSocket fallback path: `cargo install iroh-relay` and
 point `IrohRelayUrls` at it. Each URL is tried independently; the first that

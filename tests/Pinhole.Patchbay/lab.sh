@@ -94,6 +94,7 @@ NFT
         ;;
     relay)
         printf '%s\n' "$$" > "$4.iroh.pid"
+        printf '{"event":"relay-started","pid":%s}\n' "$$"
         exec "$2" --config-path "$3"
         ;;
     relay-ready)
@@ -109,8 +110,12 @@ NFT
     stop-relay)
         pid=$(<"$2.iroh.pid")
         kill -TERM "$pid"
-        touch "$2.changed"
         printf '{"event":"relay-stopped","pid":%s}\n' "$pid"
+        ;;
+    relay-offline)
+        test -z "$(ss -Hltn 'sport = :8443')"
+        touch "$2.changed"
+        echo '{"event":"relay-offline","port":8443}'
         ;;
     initial-route)
         ip -j route get "$2" | jq -ce '.[0] | select(.dev == "eth0")'

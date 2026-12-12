@@ -113,6 +113,13 @@ when = "${matrix.outage}"
 timeout = "5s"
 
 [[step]]
+action = "run"
+id = "relay-offline"
+when = "${matrix.outage}"
+device = "services"
+cmd = ["bash", "${binary.lab}", "relay-offline", "${exchange.path}"]
+
+[[step]]
 action = "wait"
 when = "${matrix.outage}"
 duration = "1s"

@@ -168,19 +168,31 @@ protocol, duration, healed-path note) and the captured server logs under
 
 ### Linux NAT and blocked UDP with Patchbay
 
-The `Patchbay real sockets` workflow runs three scenarios with the production
-`SystemUdpSocket` and separate Linux network namespaces:
+The `Patchbay real sockets` workflow runs C# peers with the production socket
+implementations in separate Linux network namespaces.
 
 | Scenario | Required evidence |
 |---|---|
 | `udp-open` | Both peers use their STUN-observed IPv4 mappings through separate endpoint-independent mapping and filtering NATs. |
 | `udp-moderate` | Both peers use their STUN-observed IPv4 mappings through separate endpoint-independent mapping, address-and-port-dependent filtering NATs. |
 | `udp-blocked` | Both peers complete encrypted echoes over iroh WebSocket/TLS on TCP. UDP is dropped on input and output in every device namespace. Each peer's `turn_drops` counter records UDP sent to coturn's port, and neither peer obtains a TURN allocation. |
+| `turn-udp` | Both peers echo through coturn using UDP 3478. |
+| `turn-tcp` | Both peers echo through coturn using TCP 3478. |
+| `turn-tls` | Both peers echo through coturn using certificate-validated TLS on TCP 5349. |
+| `relay-outage` | Stop the active iroh process after an echo, wait one second after exit, and start a new process at the same endpoint. Measure application recovery on the same connection. |
+| `route-change` | Move the dialer to a second NAT by changing its default route and taking the original link down. Verify the kernel route and capture the new NAT address observed by the host on the same connection. |
 
-Each peer checks the authenticated peer and selected path during three echoed
-datagrams. The direct scenarios use iroh for introduction and coturn for STUN.
+Each peer checks the authenticated peer and selected path during the echo
+exchange. The direct scenarios use iroh for introduction and coturn for STUN.
 The blocked scenario keeps direct UDP and the configured UDP TURN server in play
 while nftables drops those packets. All servers are local to the lab.
+
+Each TURN scenario permits only its configured client-to-server transport and
+uses a dedicated coturn listener. After both connections report `Relay`, nftables
+counters are reset. The job checks the selected transport's byte counts in both
+directions on both peers during the three verified echoes. The lifecycle peers
+report elapsed time from the network change, or the error and connection state
+at their bounded recovery deadline.
 
 On Ubuntu 24.04 x64, use the workflow's pinned Patchbay CLI (upstream commit
 `c4147e142136249933a868337e8f3c6bf4bdd18f`), iroh-relay `1.3.0`, and coturn
@@ -194,9 +206,10 @@ The rolling Patchbay download is checked against the pinned archive SHA-256.
 bash tests/Pinhole.Patchbay/run.sh
 ```
 
-The command repeats the scenarios with nftables cutting the dialer's direct
-UDP path or its TCP relay path. It requires a connection timeout and a positive
-fault-drop counter in each repeat. To run solely with the cuts and get a failing
+The command repeats the scenarios with planted faults. The NAT and TURN cases
+cut the required network path and check the resulting timeout and kernel drops.
+The lifecycle cases corrupt the echo after the live change and require a payload
+mismatch. To run solely with the faults and get a failing
 exit status, use `bash tests/Pinhole.Patchbay/run.sh artifacts/patchbay break` or
 dispatch the workflow with `break_path` enabled. Patchbay owns namespace and
 process cleanup. The script removes scratch tickets, keys, and binaries and
@@ -210,8 +223,8 @@ retains scenario TOML, peer JSON output, firewall counters, and tool logs in
 - **Virtual (portable, every OS)**: NAT matrix physics, loss/delay shaping, blocked-UDP
   hotels, CGNAT hairpin — the topology lab above, which can force topologies a
   loopback machine physically cannot.
-- **Linux namespaces**: the Patchbay subset covers two IPv4 NAT configurations
-  and UDP-blocked TLS fallback. The broader kernel impairment matrix and
+- **Linux namespaces** cover two IPv4 NAT configurations, UDP-blocked TLS fallback,
+  three TURN transports, one iroh restart, and one IPv4 uplink change. The broader kernel impairment matrix and
   Windows, macOS, and mobile network validation remain separate work.
 
 ## #29 — rediscovery (persistent identity, signed address records)
