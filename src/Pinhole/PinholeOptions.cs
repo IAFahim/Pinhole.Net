@@ -1,10 +1,15 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using Pinhole.Turn;
 
 namespace Pinhole;
 
-public sealed record TurnServerConfig(IPEndPoint Server, string Username, string Credential);
+public sealed record TurnServerConfig(IPEndPoint Server, string Username, string Credential)
+{
+    public TurnTransport Transport { get; init; }
+    public string? TlsServerName { get; init; }
+}
 
 public sealed record PinholeOptions
 {

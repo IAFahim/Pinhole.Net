@@ -373,6 +373,10 @@ Pinhole.TurnServerConfig.Equals(Pinhole.TurnServerConfig? other) -> bool
 Pinhole.TurnServerConfig.Server.get -> System.Net.IPEndPoint!
 Pinhole.TurnServerConfig.Server.init -> void
 Pinhole.TurnServerConfig.TurnServerConfig(System.Net.IPEndPoint! Server, string! Username, string! Credential) -> void
+Pinhole.TurnServerConfig.TlsServerName.get -> string?
+Pinhole.TurnServerConfig.TlsServerName.init -> void
+Pinhole.TurnServerConfig.Transport.get -> Pinhole.Turn.TurnTransport
+Pinhole.TurnServerConfig.Transport.init -> void
 Pinhole.TurnServerConfig.Username.get -> string!
 Pinhole.TurnServerConfig.Username.init -> void
 static Pinhole.AddressRecord.TryParseVerified(System.ReadOnlySpan<byte> wire, ulong expectedPeerId, System.ReadOnlySpan<byte> expectedEndpointKey, System.DateTimeOffset now, out Pinhole.AddressRecord? record) -> bool
