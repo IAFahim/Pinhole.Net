@@ -134,7 +134,7 @@ public static class Blake3
             }
 
             int chunks = Crypto.Blake3.HashBatch(data, _chunkCounter + (ulong)carried,
-                (data.Length - 1) / ChunkSize, Crypto.Blake3.IvWords, 0, batch[(8 * carried)..]);
+                (data.Length - 1) / ChunkSize, Crypto.Blake3.IvWords, 0, batch[(8 * carried)..], useProviderTail: true);
             int complete = chunks + carried;
             for (int i = 0; i < complete; i++)
             {

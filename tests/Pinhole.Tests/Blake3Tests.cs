@@ -99,6 +99,7 @@ public sealed class Blake3Tests
     [InlineData(131073, 1)]
     [InlineData(132096, 1024)]
     [InlineData(135169, 17)]
+    [InlineData(197631, 1023)]
     public void ProviderSizedOutboardKeepsEveryScalarChainingValueAndTheLastChunk(int length, int prefix)
     {
         byte[] data = new byte[length];
