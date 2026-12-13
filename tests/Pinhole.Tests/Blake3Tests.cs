@@ -130,6 +130,33 @@ public sealed class Blake3Tests
         }
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 0)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    public void ParentCompressionMatchesScalarWithOverlappingOutput(bool root, int destination)
+    {
+        const uint flags = Crypto.Blake3.KeyedHash;
+        var rng = new Random(3119);
+        var key = new uint[8];
+        var children = new uint[16];
+        var output = new uint[8];
+        var expected = new uint[16];
+        for (int sample = 0; sample < 32; sample++)
+        {
+            rng.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(key.AsSpan()));
+            rng.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(children.AsSpan()));
+            Crypto.Blake3.Compress(key, children, 0, Crypto.Blake3.BlockSize,
+                flags | Crypto.Blake3.Parent | (root ? Crypto.Blake3.Root : 0), expected);
+            Span<uint> result = destination == 0 ? output.AsSpan() : children.AsSpan((destination - 1) * 8, 8);
+            Crypto.Blake3.ParentWords(children.AsSpan(0, 8), children.AsSpan(8, 8), key, flags, root, result);
+            Assert.True(result.SequenceEqual(expected.AsSpan(0, 8)));
+        }
+    }
+
     [Fact]
     public void DifferentData_ProducesDifferentRoots()
     {
