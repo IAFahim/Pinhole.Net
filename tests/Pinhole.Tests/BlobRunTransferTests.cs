@@ -516,6 +516,49 @@ public sealed class BlobRunTransferTests
     }
 
     [Fact]
+    public async Task ReplayedRunCommittedAheadOfAGap_IsNotAppliedTwice()
+    {
+        string dir = TempDir();
+        try
+        {
+            using var lab = new VirtualLab();
+            byte[] data = RandomBytes(MultiRunBytes);
+            string src = Path.Combine(dir, "replay.bin");
+            await File.WriteAllBytesAsync(src, data);
+
+            await using var server = await BlobServer.ServeAsync(src, new BlobServeOptions
+            {
+                NodeOptions = lab.BaseOptions(o => o with
+                {
+                    UdpSocketFactory = _ => lab.Net.CreateHost(new IPEndPoint(IPAddress.Parse("198.51.100.10"), 34210)),
+                }),
+            });
+            var droppedProofs = new HashSet<long>();
+            var replayedRuns = new HashSet<long>();
+            server.DropProof = runIndex => runIndex == 0 && droppedProofs.Add(runIndex);
+            server.ReplayRun = runIndex => runIndex == 1 && replayedRuns.Add(runIndex);
+
+            BlobDownloadResult result = await BlobClient.DownloadAsync(server.Ticket, Path.Combine(dir, "out"), null,
+                new BlobDownloadOptions
+                {
+                    NodeOptions = lab.BaseOptions(o => o with
+                    {
+                        UdpSocketFactory = _ => lab.Net.CreateHost(new IPEndPoint(IPAddress.Parse("198.51.100.20"), 34220)),
+                    }),
+                }).WaitAsync(Timeout);
+
+            Assert.Contains(0, droppedProofs);
+            Assert.Contains(1, replayedRuns);
+            Assert.Equal(data, await File.ReadAllBytesAsync(result.Path));
+            Assert.Equal(data.Length, result.Bytes);
+        }
+        finally
+        {
+            DeleteDir(dir);
+        }
+    }
+
+    [Fact]
     public async Task V4Client_V4Server_CompletesByteExact()
     {
         string dir = TempDir();

@@ -77,6 +77,8 @@ public sealed class BlobServer : IAsyncDisposable
 
     internal Func<long, bool>? DropProof { get; set; }
 
+    internal Func<long, bool>? ReplayRun { get; set; }
+
     internal Action<ulong, long, byte[]>? CorruptProof { get; set; }
 
     internal Func<long, byte[], byte[]?>? ReworkChunkCv { get; set; }
@@ -345,9 +347,27 @@ public sealed class BlobServer : IAsyncDisposable
             if (v4 && cipher is not null && item.TotalChunks >= 2 && !DeliverProofsBeforeChunks
                 && idx == RunLastChunk(item, idx / RunVerify.RunChunks))
             {
-                await SendRunProofAsync(conn, cipher, item, idx / RunVerify.RunChunks, counter).ConfigureAwait(false);
+                long run = idx / RunVerify.RunChunks;
+                await SendRunProofAsync(conn, cipher, item, run, counter).ConfigureAwait(false);
+                if (ReplayRun?.Invoke(run) == true)
+                {
+                    await ReplayRunAsync(conn, cipher, item, run, files, counter).ConfigureAwait(false);
+                }
             }
         }
+    }
+
+    private async Task ReplayRunAsync(PinholeConnection conn, BlobWire.Cipher cipher, Served item, long run,
+        Dictionary<ulong, FileStream> files, Counter counter)
+    {
+        for (long idx = run * RunVerify.RunChunks; idx <= RunLastChunk(item, run); idx++)
+        {
+            byte[] data = await item.ReadChunkAsync(idx, files, _stop.Token).ConfigureAwait(false);
+            await SendSealedAsync(conn, cipher, BlobWire.Chunk(BlobWire.StreamId(item.Root), idx, item.Cvs[idx], data), counter)
+                .ConfigureAwait(false);
+        }
+
+        await SendRunProofAsync(conn, cipher, item, run, counter).ConfigureAwait(false);
     }
 
     private static long RunLastChunk(Served item, long run) =>
