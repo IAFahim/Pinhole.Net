@@ -292,7 +292,7 @@ public static class Blake3
         StoreLanes256(dst, firstParent, s0, s1, s2, s3, s4, s5, s6, s7);
     }
 
-    internal static int HashBatch(ReadOnlySpan<byte> data, ulong firstIndex, int maxChunks, ReadOnlySpan<uint> cvInit, uint baseFlags, Span<uint> cvs)
+    internal static int HashBatch(ReadOnlySpan<byte> data, ulong firstIndex, int maxChunks, ReadOnlySpan<uint> cvInit, uint baseFlags, Span<uint> cvs, bool useProviderTail = false)
     {
         int total = Math.Min(data.Length / ChunkSize, maxChunks);
         int done = 0;
@@ -304,6 +304,14 @@ public static class Blake3
                 {
                     HashChunkColumn256(data.Slice(done * ChunkSize, 8 * ChunkSize), firstIndex + (ulong)done, cvInit, baseFlags, cvs.Slice(done * 8, 64));
                     done += 8;
+                }
+
+                if (useProviderTail && done != 0 && done != total)
+                {
+                    int final = total - 8;
+                    HashChunkColumn256(data.Slice(final * ChunkSize, 8 * ChunkSize), firstIndex + (ulong)final,
+                        cvInit, baseFlags, cvs.Slice(final * 8, 64));
+                    return total;
                 }
             }
             else if (Vector128.IsHardwareAccelerated)
