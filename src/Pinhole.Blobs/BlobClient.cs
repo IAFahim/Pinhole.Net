@@ -852,6 +852,12 @@ public static class BlobClient
                     throw new InvalidDataException("chunk 0 failed root verification");
                 }
 
+                if (_sink.RunCommitted(0))
+                {
+                    _controller.OnChunkArrived(len, liveHold, fresh: false, retransmitted, now, f.Index);
+                    return;
+                }
+
                 _controller.OnChunkArrived(len, liveHold, true, retransmitted, now, f.Index);
                 _sink.ApplyRun(0, 1, [f.ChunkData], Blake3.ChunkCv(f.ChunkData, 0, root: true));
                 _verified += len;
