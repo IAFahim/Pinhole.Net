@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Org.BouncyCastle.Crypto.Digests;
 using Pinhole.Blobs;
 using Xunit;
+using CryptoBlake3 = global::Pinhole.Crypto.Blake3;
 
 namespace Pinhole.Tests;
 
@@ -127,6 +128,69 @@ public sealed class Blake3Tests
         {
             int start = i * Blake3.ChunkSize;
             Assert.Equal(Blake3.ChunkCv(data.AsSpan(start, Math.Min(Blake3.ChunkSize, length - start)), (ulong)i, root: false), cvs[i]);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(1024)]
+    public void AlignedProviderCarrySurvivesMixedUpdatesAndEmptyReads(int ordinaryBytes)
+    {
+        int readSize = Blake3.Tree.ProviderBufferSize;
+        byte[] data = new byte[4 * readSize + ordinaryBytes];
+        new Random(47311).NextBytes(data);
+        var tree = new Blake3.Tree();
+        var reference = new Blake3.Tree();
+        reference.Update(data);
+
+        tree.UpdateProviderBuffer(data.AsSpan(0, readSize));
+        tree.UpdateProviderBuffer(data.AsSpan(readSize, readSize));
+        Assert.Equal(2 * readSize / Blake3.ChunkSize, tree.ChunkCount);
+        Assert.Equal(2 * readSize, tree.TotalBytes);
+        Assert.Equal(Blake3.ChunkCv(data.AsSpan(2 * readSize - Blake3.ChunkSize, Blake3.ChunkSize),
+            (ulong)(tree.ChunkCount - 1), root: false), tree.ChunkCvs[^1]);
+        tree.Update([]);
+        tree.Update(data.AsSpan(2 * readSize, ordinaryBytes));
+        tree.UpdateProviderBuffer(data.AsSpan(2 * readSize + ordinaryBytes, readSize));
+        tree.UpdateProviderBuffer(data.AsSpan(3 * readSize + ordinaryBytes, readSize));
+
+        Assert.Equal(reference.ChunkCount, tree.ChunkCount);
+        Assert.Equal(data.Length, tree.TotalBytes);
+        Assert.Equal(reference.RootHash(), tree.RootHash());
+        IReadOnlyList<byte[]> expected = reference.ChunkCvs;
+        IReadOnlyList<byte[]> actual = tree.ChunkCvs;
+        Assert.Equal(expected.Count, actual.Count);
+        for (int i = 0; i < expected.Count; i++)
+        {
+            Assert.Equal(expected[i], actual[i]);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 0)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    public void ParentCompressionMatchesScalarWithOverlappingOutput(bool root, int destination)
+    {
+        const uint flags = CryptoBlake3.KeyedHash;
+        var rng = new Random(3119);
+        var key = new uint[8];
+        var children = new uint[16];
+        var output = new uint[8];
+        var expected = new uint[16];
+        for (int sample = 0; sample < 32; sample++)
+        {
+            rng.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(key.AsSpan()));
+            rng.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(children.AsSpan()));
+            CryptoBlake3.Compress(key, children, 0, CryptoBlake3.BlockSize,
+                flags | CryptoBlake3.Parent | (root ? CryptoBlake3.Root : 0), expected);
+            Span<uint> result = destination == 0 ? output.AsSpan() : children.AsSpan((destination - 1) * 8, 8);
+            CryptoBlake3.ParentWords(children.AsSpan(0, 8), children.AsSpan(8, 8), key, flags, root, result);
+            Assert.True(result.SequenceEqual(expected.AsSpan(0, 8)));
         }
     }
 
