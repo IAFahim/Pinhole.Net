@@ -335,12 +335,12 @@ public sealed class BlobServer : IAsyncDisposable
             byte[] data = await item.ReadChunkAsync(idx, files, _stop.Token).ConfigureAwait(false);
             CorruptChunk?.Invoke(idx, data);
             byte[]? reworked = ReworkChunkCv?.Invoke(idx, data);
-            byte[] cv = reworked ?? item.Cvs[idx];
-            byte[] frame = BlobWire.Chunk(BlobWire.StreamId(item.Root), idx, cv, data);
+            ReadOnlyMemory<byte> cv = reworked is null ? item.GetCv(idx) : reworked;
+            byte[] frame = BlobWire.Chunk(BlobWire.StreamId(item.Root), idx, cv.Span, data);
             await SendSealedAsync(conn, cipher, frame, counter).ConfigureAwait(false);
             if (DuplicateChunk?.Invoke(idx) == true)
             {
-                await SendSealedAsync(conn, cipher, BlobWire.Chunk(BlobWire.StreamId(item.Root), idx, cv, data), counter).ConfigureAwait(false);
+                await SendSealedAsync(conn, cipher, BlobWire.Chunk(BlobWire.StreamId(item.Root), idx, cv.Span, data), counter).ConfigureAwait(false);
             }
 
             Interlocked.Increment(ref _chunksServed);
@@ -363,7 +363,7 @@ public sealed class BlobServer : IAsyncDisposable
         for (long idx = run * RunVerify.RunChunks; idx <= RunLastChunk(item, run); idx++)
         {
             byte[] data = await item.ReadChunkAsync(idx, files, _stop.Token).ConfigureAwait(false);
-            await SendSealedAsync(conn, cipher, BlobWire.Chunk(BlobWire.StreamId(item.Root), idx, item.Cvs[idx], data), counter)
+            await SendSealedAsync(conn, cipher, BlobWire.Chunk(BlobWire.StreamId(item.Root), idx, item.GetCv(idx).Span, data), counter)
                 .ConfigureAwait(false);
         }
 
@@ -435,7 +435,11 @@ public sealed class BlobServer : IAsyncDisposable
     private sealed class Served
     {
         public required byte[] Root { get; init; }
-        public required byte[][] Cvs { get; init; }
+        public required object Cvs { get; init; }
+
+        internal ReadOnlyMemory<byte> GetCv(long index) => Cvs is Blake3.PackedIndex packed
+            ? packed.GetMemory(checked((int)index))
+            : ((byte[][])Cvs)[index];
         public required long TotalBytes { get; init; }
         public required long TotalChunks { get; init; }
         public required string DisplayName { get; init; }
@@ -457,7 +461,7 @@ public sealed class BlobServer : IAsyncDisposable
             {
                 lock (_runTreeGate)
                 {
-                    tree = _runTree ??= new RunTree(Cvs, TotalChunks);
+                    tree = _runTree ??= Cvs is Blake3.PackedIndex packed ? new RunTree(packed, TotalChunks) : new RunTree((byte[][])Cvs, TotalChunks);
                 }
             }
 
@@ -546,7 +550,8 @@ public sealed class BlobServer : IAsyncDisposable
         {
             await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, Blake3.ChunkSize,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
-            var tree = new Blake3.Tree();
+            var index = fs.Length >= 256 * Blake3.ChunkSize ? new Blake3.PackedIndex() : null;
+            var tree = index is null ? new Blake3.Tree() : new Blake3.Tree(index);
             buffer ??= new byte[Blake3.Tree.ProviderBufferSize];
             int read;
             while ((read = await fs.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
@@ -568,7 +573,7 @@ public sealed class BlobServer : IAsyncDisposable
             return new Served
             {
                 Root = rootHash,
-                Cvs = tree.ProviderChunkCvs,
+                Cvs = index is null ? tree.ProviderChunkCvs : tree.FinishIndex(),
                 TotalBytes = length,
                 TotalChunks = (length + Blake3.ChunkSize - 1) / Blake3.ChunkSize,
                 DisplayName = display,

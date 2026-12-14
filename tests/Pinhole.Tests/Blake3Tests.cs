@@ -94,6 +94,50 @@ public sealed class Blake3Tests
     }
 
     [Theory]
+    [InlineData(0, 0)]
+    [InlineData(65536, 0)]
+    [InlineData(262144, 0)]
+    [InlineData(262145, 0)]
+    [InlineData(394241, 17)]
+    public void PackedProviderIndexPreservesOrderedValuesAndRunProofs(int length, int prefix)
+    {
+        var data = new byte[length];
+        new Random(7727).NextBytes(data);
+        var stock = new Blake3.Tree();
+        var packed = new Blake3.PackedIndex();
+        var provider = new Blake3.Tree(packed);
+        stock.Update(data.AsSpan(0, prefix));
+        provider.Update(data.AsSpan(0, prefix));
+        for (int pos = prefix; pos < length;)
+        {
+            int take = Math.Min(Blake3.Tree.ProviderBufferSize, length - pos);
+            var slice = data.AsSpan(pos, take);
+            stock.Update(slice);
+            provider.UpdateProviderBuffer(slice);
+            pos += take;
+        }
+
+        Assert.Equal(stock.RootHash(), provider.RootHash());
+        Assert.Same(packed, provider.FinishIndex());
+        var expected = stock.ProviderChunkCvs;
+        Assert.Equal(expected.Length, packed.Count);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(expected[i].AsSpan().SequenceEqual(packed.GetMemory(i).Span), $"leaf {i}");
+
+        if (packed.Count == 0) return;
+        var stockRuns = new RunTree(expected, expected.Length);
+        var packedRuns = new RunTree(packed, expected.Length);
+        var left = new byte[RunVerify.MaxSiblings * RunVerify.CvSize];
+        var right = new byte[left.Length];
+        for (long i = 0; i < RunVerify.RunCount(packed.Count); i++)
+        {
+            Assert.Equal(stockRuns.RunCv(i), packedRuns.RunCv(i));
+            Assert.Equal(stockRuns.Proof(i, packed.Count, left), packedRuns.Proof(i, packed.Count, right));
+            Assert.Equal(left, right);
+        }
+    }
+
+    [Theory]
     [InlineData(65535, 0)]
     [InlineData(65536, 0)]
     [InlineData(65537, 0)]
