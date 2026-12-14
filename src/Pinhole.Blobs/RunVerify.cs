@@ -344,7 +344,11 @@ internal sealed class RunTree
     private readonly byte[][] _runCvs;
     private readonly Dictionary<long, byte[]> _nodes = new();
 
-    public RunTree(IReadOnlyList<byte[]> chunkCvs, long totalChunks)
+    public RunTree(IReadOnlyList<byte[]> chunkCvs, long totalChunks) : this(chunkCvs, null, totalChunks) { }
+
+    internal RunTree(Blake3.PackedIndex packed, long totalChunks) : this(null, packed, totalChunks) { }
+
+    private RunTree(IReadOnlyList<byte[]>? chunkCvs, Blake3.PackedIndex? packed, long totalChunks)
     {
         long runs = RunVerify.RunCount(totalChunks);
         _runCvs = new byte[runs][];
@@ -352,10 +356,12 @@ internal sealed class RunTree
         for (long r = 0; r < runs; r++)
         {
             int len = RunVerify.RunLength(r, totalChunks);
-            for (int c = 0; c < len; c++)
-            {
-                chunkCvs[(int)(r * RunVerify.RunChunks + c)].CopyTo(leaves.Slice(c * RunVerify.CvSize, RunVerify.CvSize));
-            }
+            int first = checked((int)(r * RunVerify.RunChunks));
+            if (packed is not null)
+                packed.CopyTo(first, leaves[..(len * RunVerify.CvSize)]);
+            else
+                for (int c = 0; c < len; c++)
+                    chunkCvs![first + c].CopyTo(leaves.Slice(c * RunVerify.CvSize, RunVerify.CvSize));
 
             byte[] cv = new byte[RunVerify.CvSize];
             if (!RunVerify.FoldRun(leaves[..(len * RunVerify.CvSize)], len, rootOnFinal: false, cv))

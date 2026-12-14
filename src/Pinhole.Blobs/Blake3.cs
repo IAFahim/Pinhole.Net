@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 using System.Buffers.Binary;
 using System.Runtime.Intrinsics;
@@ -25,6 +26,58 @@ public static class Blake3
         return cv;
     }
 
+    internal sealed class PackedIndex
+    {
+        private const int Shift = 8;
+        private const int Width = 1 << Shift;
+        private const int Size = 32;
+        private readonly List<byte[]> _blocks = new();
+        private byte[]? _last;
+        internal int Count { get; private set; }
+        internal ReadOnlyMemory<byte> GetMemory(int i) => (uint)i < (uint)Count
+            ? _blocks[i >> Shift].AsMemory((i & (Width - 1)) * Size, Size)
+            : throw new ArgumentOutOfRangeException(nameof(i));
+
+        internal void CopyTo(int index, Span<byte> destination)
+        {
+            int count = destination.Length / Size;
+            if ((uint)index > (uint)Count || count > Count - index || destination.Length % Size != 0)
+                throw new ArgumentOutOfRangeException(nameof(index));
+            while (count > 0)
+            {
+                int offset = index & (Width - 1);
+                int take = Math.Min(count, Width - offset);
+                int bytes = take * Size;
+                _blocks[index >> Shift].AsSpan(offset * Size, bytes).CopyTo(destination);
+                index += take;
+                count -= take;
+                destination = destination[bytes..];
+            }
+        }
+
+        internal void Add(ReadOnlySpan<uint> words)
+        {
+            while (!words.IsEmpty)
+            {
+                int offset = Count & (Width - 1);
+                if (offset == 0)
+                {
+                    _last = GC.AllocateUninitializedArray<byte>(Width * Size);
+                    _blocks.Add(_last);
+                }
+                int take = Math.Min(words.Length / 8, Width - offset);
+                var target = _last.AsSpan(offset * Size, take * Size);
+                if (BitConverter.IsLittleEndian)
+                    MemoryMarshal.AsBytes(words[..(take * 8)]).CopyTo(target);
+                else
+                    for (int i = 0; i < take * 8; i++)
+                        BinaryPrimitives.WriteUInt32LittleEndian(target[(i * sizeof(uint))..], words[i]);
+                Count = checked(Count + take);
+                words = words[(take * 8)..];
+            }
+        }
+    }
+
     public sealed class Tree
     {
         private readonly bool _retainOutboard;
@@ -34,6 +87,30 @@ public static class Blake3
         internal Tree(bool retainOutboard) => _retainOutboard = retainOutboard;
 
         private readonly List<byte[]> _chunkCvs = new();
+        private readonly PackedIndex? _index;
+        internal Tree(PackedIndex index) : this(true) => _index = index;
+
+        internal PackedIndex FinishIndex()
+        {
+            var index = _index ?? throw new InvalidOperationException();
+            _ = RootHash();
+            if (_pendingLen > 0 && (ulong)index.Count == _chunkCounter)
+            {
+                Span<uint> words = stackalloc uint[8];
+                if (_providerCarryValid)
+                    _providerCarry.AsSpan().CopyTo(words);
+                else
+                    Crypto.Blake3.HashChunkWords(_pending.AsSpan(0, _pendingLen), _chunkCounter, Crypto.Blake3.IvWords, 0, root: false, words);
+                index.Add(words);
+            }
+            return index;
+        }
+
+        private void AddCv(ReadOnlySpan<uint> cv)
+        {
+            if (_index is null) _chunkCvs.Add(WordsToBytes(cv));
+            else _index.Add(cv);
+        }
         private readonly uint[] _stack = new uint[8 * Crypto.Blake3.MaxStackDepth];
         private readonly long[] _stackChunks = new long[Crypto.Blake3.MaxStackDepth];
         private readonly byte[] _pending = new byte[ChunkSize];
@@ -96,7 +173,7 @@ public static class Blake3
                     if (_pendingLen == ChunkSize && data.Length > 0)
                     {
                         Crypto.Blake3.HashChunkWords(_pending, _chunkCounter, Crypto.Blake3.IvWords, 0, root: false, chunkCv);
-                        _chunkCvs.Add(WordsToBytes(chunkCv));
+                        AddCv(chunkCv);
                         Crypto.Blake3.PushCv(chunkCv, 1, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
                         _pendingLen = 0;
                         _chunkCounter++;
@@ -146,10 +223,11 @@ public static class Blake3
             int chunks = Crypto.Blake3.HashBatch(data, _chunkCounter + (ulong)carried,
                 (data.Length - 1) / ChunkSize, Crypto.Blake3.IvWords, 0, batch[(8 * carried)..], useProviderTail: true);
             int complete = chunks + carried;
+            _index?.Add(batch[..(complete * 8)]);
             for (int i = 0; i < complete; i++)
             {
                 ReadOnlySpan<uint> cv = batch.Slice(i * 8, 8);
-                _chunkCvs.Add(WordsToBytes(cv));
+                if (_index is null) _chunkCvs.Add(WordsToBytes(cv));
                 Crypto.Blake3.PushCv(cv, 1, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
             }
 
@@ -176,14 +254,15 @@ public static class Blake3
 
             if (carried != 0)
             {
-                _chunkCvs.Add(WordsToBytes(carry));
+                AddCv(carry);
                 Crypto.Blake3.PushCv(carry, 1, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
             }
 
+            _index?.Add(batch[..((count - 1) * 8)]);
             for (int i = 0; i < count - 1; i++)
             {
                 ReadOnlySpan<uint> cv = batch.Slice(i * 8, 8);
-                _chunkCvs.Add(WordsToBytes(cv));
+                if (_index is null) _chunkCvs.Add(WordsToBytes(cv));
                 if (!usePairs || i == count - 2)
                     Crypto.Blake3.PushCv(cv, 1, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
                 else if ((i & 1) != 0)
