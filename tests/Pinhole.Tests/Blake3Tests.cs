@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Org.BouncyCastle.Crypto.Digests;
 using Pinhole.Blobs;
 using Xunit;
+using CryptoBlake3 = global::Pinhole.Crypto.Blake3;
 
 namespace Pinhole.Tests;
 
@@ -139,7 +140,7 @@ public sealed class Blake3Tests
     [InlineData(true, 2)]
     public void ParentCompressionMatchesScalarWithOverlappingOutput(bool root, int destination)
     {
-        const uint flags = Crypto.Blake3.KeyedHash;
+        const uint flags = CryptoBlake3.KeyedHash;
         var rng = new Random(3119);
         var key = new uint[8];
         var children = new uint[16];
@@ -149,10 +150,10 @@ public sealed class Blake3Tests
         {
             rng.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(key.AsSpan()));
             rng.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(children.AsSpan()));
-            Crypto.Blake3.Compress(key, children, 0, Crypto.Blake3.BlockSize,
-                flags | Crypto.Blake3.Parent | (root ? Crypto.Blake3.Root : 0), expected);
+            CryptoBlake3.Compress(key, children, 0, CryptoBlake3.BlockSize,
+                flags | CryptoBlake3.Parent | (root ? CryptoBlake3.Root : 0), expected);
             Span<uint> result = destination == 0 ? output.AsSpan() : children.AsSpan((destination - 1) * 8, 8);
-            Crypto.Blake3.ParentWords(children.AsSpan(0, 8), children.AsSpan(8, 8), key, flags, root, result);
+            CryptoBlake3.ParentWords(children.AsSpan(0, 8), children.AsSpan(8, 8), key, flags, root, result);
             Assert.True(result.SequenceEqual(expected.AsSpan(0, 8)));
         }
     }
