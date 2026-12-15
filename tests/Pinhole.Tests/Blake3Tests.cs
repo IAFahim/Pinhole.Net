@@ -96,7 +96,9 @@ public sealed class Blake3Tests
     [Theory]
     [InlineData(65535, 0)]
     [InlineData(65536, 0)]
+    [InlineData(65537, 0)]
     [InlineData(131072, 0)]
+    [InlineData(131073, 0)]
     [InlineData(131073, 1)]
     [InlineData(132096, 1024)]
     [InlineData(135169, 17)]
@@ -132,6 +134,50 @@ public sealed class Blake3Tests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(1024)]
+    public void AlignedProviderCarrySurvivesMixedUpdatesAndEmptyReads(int ordinaryBytes)
+    {
+        int readSize = Blake3.Tree.ProviderBufferSize;
+        byte[] data = new byte[4 * readSize + ordinaryBytes];
+        new Random(47311).NextBytes(data);
+        var tree = new Blake3.Tree();
+        var reference = new Blake3.Tree();
+        reference.Update(data);
+
+        tree.UpdateProviderBuffer(data.AsSpan(0, readSize));
+        tree.UpdateProviderBuffer(data.AsSpan(readSize, readSize));
+        Assert.Equal(2 * readSize / Blake3.ChunkSize, tree.ChunkCount);
+        Assert.Equal(2 * readSize, tree.TotalBytes);
+        Assert.Equal(Blake3.ChunkCv(data.AsSpan(2 * readSize - Blake3.ChunkSize, Blake3.ChunkSize),
+            (ulong)(tree.ChunkCount - 1), root: false), tree.ChunkCvs[^1]);
+        tree.Update([]);
+        tree.Update(data.AsSpan(2 * readSize, ordinaryBytes));
+        tree.UpdateProviderBuffer(data.AsSpan(2 * readSize + ordinaryBytes, readSize));
+        tree.UpdateProviderBuffer(data.AsSpan(3 * readSize + ordinaryBytes, readSize));
+
+        Assert.Equal(reference.ChunkCount, tree.ChunkCount);
+        Assert.Equal(data.Length, tree.TotalBytes);
+        Assert.Equal(reference.RootHash(), tree.RootHash());
+        IReadOnlyList<byte[]> expected = reference.ChunkCvs;
+        IReadOnlyList<byte[]> actual = tree.ChunkCvs;
+        Assert.Equal(expected.Count, actual.Count);
+        for (int i = 0; i < expected.Count; i++)
+        {
+            Assert.Equal(expected[i], actual[i]);
+        }
+    }
+
+    [Fact]
+    public void DifferentData_ProducesDifferentRoots()
+    {
+        byte[] a = new byte[3000];
+        byte[] b = new byte[3000];
+        b[^1] = 1;
+        Assert.NotEqual(Blake3.Hash(a), Blake3.Hash(b));
+    }
+    [Theory]
     [InlineData(false, 0)]
     [InlineData(false, 1)]
     [InlineData(false, 2)]
@@ -158,12 +204,4 @@ public sealed class Blake3Tests
         }
     }
 
-    [Fact]
-    public void DifferentData_ProducesDifferentRoots()
-    {
-        byte[] a = new byte[3000];
-        byte[] b = new byte[3000];
-        b[^1] = 1;
-        Assert.NotEqual(Blake3.Hash(a), Blake3.Hash(b));
-    }
 }

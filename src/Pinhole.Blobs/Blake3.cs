@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics.X86;
 using System.Buffers.Binary;
 using System.Runtime.Intrinsics;
 
@@ -37,6 +38,8 @@ public static class Blake3
         private readonly long[] _stackChunks = new long[Crypto.Blake3.MaxStackDepth];
         private readonly byte[] _pending = new byte[ChunkSize];
         private int _pendingLen;
+        private uint[]? _providerCarry;
+        private bool _providerCarryValid;
         private ulong _chunkCounter;
         private long _totalBytes;
         private int _stackCount;
@@ -80,6 +83,7 @@ public static class Blake3
 
             if (_retainOutboard)
             {
+                if (!data.IsEmpty) _providerCarryValid = false;
 
                 Span<uint> chunkCv = stackalloc uint[8];
                 while (data.Length > 0)
@@ -122,6 +126,12 @@ public static class Blake3
                 throw new InvalidOperationException("the tree is already finalized");
             }
 
+            if (_pendingLen == 0 || _providerCarryValid)
+            {
+                UpdateAlignedProviderBuffer(data);
+                return;
+            }
+
             Span<uint> batch = stackalloc uint[8 * (ProviderBufferSize / ChunkSize)];
             int carried = 0;
             if (_pendingLen != 0)
@@ -147,6 +157,44 @@ public static class Blake3
             tail.CopyTo(_pending);
             _pendingLen = tail.Length;
             _chunkCounter += (ulong)complete;
+            _totalBytes += ProviderBufferSize;
+        }
+
+        private void UpdateAlignedProviderBuffer(ReadOnlySpan<byte> data)
+        {
+            const int count = ProviderBufferSize / ChunkSize;
+            Span<uint> batch = stackalloc uint[8 * count];
+            uint[] carry = _providerCarry ??= new uint[8];
+            int carried = _providerCarryValid ? 1 : 0;
+            Span<uint> parents = stackalloc uint[count * 4];
+            bool usePairs = Avx512F.VL.IsSupported && ((_chunkCounter + (ulong)carried) % count == 0);
+            if (usePairs)
+                Crypto.Blake3.HashProviderPairs(data, _chunkCounter + (ulong)carried, batch, parents);
+            else
+                Crypto.Blake3.HashBatch(data, _chunkCounter + (ulong)carried,
+                    count, Crypto.Blake3.IvWords, 0, batch);
+
+            if (carried != 0)
+            {
+                _chunkCvs.Add(WordsToBytes(carry));
+                Crypto.Blake3.PushCv(carry, 1, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
+            }
+
+            for (int i = 0; i < count - 1; i++)
+            {
+                ReadOnlySpan<uint> cv = batch.Slice(i * 8, 8);
+                _chunkCvs.Add(WordsToBytes(cv));
+                if (!usePairs || i == count - 2)
+                    Crypto.Blake3.PushCv(cv, 1, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
+                else if ((i & 1) != 0)
+                    Crypto.Blake3.PushCv(parents.Slice(i / 2 * 8, 8), 2, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
+            }
+
+            batch[^8..].CopyTo(carry);
+            data[^ChunkSize..].CopyTo(_pending);
+            _pendingLen = ChunkSize;
+            _providerCarryValid = true;
+            _chunkCounter += (ulong)(count - 1 + carried);
             _totalBytes += ProviderBufferSize;
         }
 
