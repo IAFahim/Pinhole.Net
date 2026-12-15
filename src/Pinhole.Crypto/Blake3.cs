@@ -194,12 +194,101 @@ public static class Blake3
 
     internal static void ParentWords(ReadOnlySpan<uint> left, ReadOnlySpan<uint> right, ReadOnlySpan<uint> cvInit, uint baseFlags, bool root, Span<uint> out8)
     {
+        if (!SimdBypass && Avx512F.VL.IsSupported)
+        {
+            Parent128(left, right, cvInit, baseFlags | Parent | (root ? Root : 0), out8);
+            return;
+        }
+
         Span<uint> block = stackalloc uint[16];
         left[..8].CopyTo(block[..8]);
         right[..8].CopyTo(block[8..]);
         Span<uint> s = stackalloc uint[16];
         Compress(cvInit, block, 0, BlockSize, baseFlags | Parent | (root ? Root : 0), s);
         s[..8].CopyTo(out8);
+    }
+
+    private static void Parent128(ReadOnlySpan<uint> left, ReadOnlySpan<uint> right, ReadOnlySpan<uint> cvInit, uint flags, Span<uint> out8)
+    {
+        var a = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(cvInit));
+        var b = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(cvInit), 4);
+        var c = Vector128.Create(Iv[0], Iv[1], Iv[2], Iv[3]);
+        var d = Vector128.Create(0u, 0u, (uint)BlockSize, flags);
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(left[0], left[2], left[4], left[6]), Vector128.Create(left[1], left[3], left[5], left[7]));
+        b = Vector128.Shuffle(b, Vector128.Create(1u, 2u, 3u, 0u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(3u, 0u, 1u, 2u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(right[0], right[2], right[4], right[6]), Vector128.Create(right[1], right[3], right[5], right[7]));
+        b = Vector128.Shuffle(b, Vector128.Create(3u, 0u, 1u, 2u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(1u, 2u, 3u, 0u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(left[2], left[3], left[7], left[4]), Vector128.Create(left[6], right[2], left[0], right[5]));
+        b = Vector128.Shuffle(b, Vector128.Create(1u, 2u, 3u, 0u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(3u, 0u, 1u, 2u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(left[1], right[4], right[1], right[7]), Vector128.Create(right[3], left[5], right[6], right[0]));
+        b = Vector128.Shuffle(b, Vector128.Create(3u, 0u, 1u, 2u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(1u, 2u, 3u, 0u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(left[3], right[2], right[5], left[7]), Vector128.Create(left[4], right[4], left[2], right[6]));
+        b = Vector128.Shuffle(b, Vector128.Create(1u, 2u, 3u, 0u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(3u, 0u, 1u, 2u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(left[6], right[1], right[3], right[0]), Vector128.Create(left[5], left[0], right[7], left[1]));
+        b = Vector128.Shuffle(b, Vector128.Create(3u, 0u, 1u, 2u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(1u, 2u, 3u, 0u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(right[2], right[4], right[6], right[5]), Vector128.Create(left[7], right[1], left[3], right[7]));
+        b = Vector128.Shuffle(b, Vector128.Create(1u, 2u, 3u, 0u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(3u, 0u, 1u, 2u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(left[4], right[3], left[5], left[1]), Vector128.Create(left[0], left[2], right[0], left[6]));
+        b = Vector128.Shuffle(b, Vector128.Create(3u, 0u, 1u, 2u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(1u, 2u, 3u, 0u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(right[4], right[1], right[7], right[6]), Vector128.Create(right[5], right[3], right[2], right[0]));
+        b = Vector128.Shuffle(b, Vector128.Create(1u, 2u, 3u, 0u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(3u, 0u, 1u, 2u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(left[7], left[5], left[0], left[6]), Vector128.Create(left[2], left[3], left[1], left[4]));
+        b = Vector128.Shuffle(b, Vector128.Create(3u, 0u, 1u, 2u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(1u, 2u, 3u, 0u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(right[1], right[3], right[0], right[7]), Vector128.Create(right[6], left[5], right[4], left[1]));
+        b = Vector128.Shuffle(b, Vector128.Create(1u, 2u, 3u, 0u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(3u, 0u, 1u, 2u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(right[5], left[0], left[2], left[4]), Vector128.Create(left[3], right[2], left[6], left[7]));
+        b = Vector128.Shuffle(b, Vector128.Create(3u, 0u, 1u, 2u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(1u, 2u, 3u, 0u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(right[3], left[5], left[1], right[0]), Vector128.Create(right[7], left[0], right[1], left[6]));
+        b = Vector128.Shuffle(b, Vector128.Create(1u, 2u, 3u, 0u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(3u, 0u, 1u, 2u));
+        ParentMix(ref a, ref b, ref c, ref d, Vector128.Create(right[6], left[2], left[3], left[7]), Vector128.Create(right[2], right[4], left[4], right[5]));
+        b = Vector128.Shuffle(b, Vector128.Create(3u, 0u, 1u, 2u));
+        c = Vector128.Shuffle(c, Vector128.Create(2u, 3u, 0u, 1u));
+        d = Vector128.Shuffle(d, Vector128.Create(1u, 2u, 3u, 0u));
+        (a ^ c).CopyTo(out8);
+        (b ^ d).CopyTo(out8[4..]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ParentMix(ref Vector128<uint> a, ref Vector128<uint> b, ref Vector128<uint> c, ref Vector128<uint> d, Vector128<uint> x, Vector128<uint> y)
+    {
+        a += b + x;
+        var v = d ^ a;
+        d = Avx512F.VL.RotateRight(v, 16);
+        c += d;
+        v = b ^ c;
+        b = Avx512F.VL.RotateRight(v, 12);
+        a += b + y;
+        v = d ^ a;
+        d = Avx512F.VL.RotateRight(v, 8);
+        c += d;
+        v = b ^ c;
+        b = Avx512F.VL.RotateRight(v, 7);
     }
 
     internal static int ReduceLevelInto(Span<uint> cvs, int nodeCount, ReadOnlySpan<uint> cvInit, uint baseFlags)
