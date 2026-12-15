@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics.X86;
 using System.Buffers.Binary;
 using System.Runtime.Intrinsics;
 
@@ -165,8 +166,13 @@ public static class Blake3
             Span<uint> batch = stackalloc uint[8 * count];
             uint[] carry = _providerCarry ??= new uint[8];
             int carried = _providerCarryValid ? 1 : 0;
-            Crypto.Blake3.HashBatch(data, _chunkCounter + (ulong)carried,
-                count, Crypto.Blake3.IvWords, 0, batch);
+            Span<uint> parents = stackalloc uint[count * 4];
+            bool usePairs = Avx512F.VL.IsSupported && ((_chunkCounter + (ulong)carried) % count == 0);
+            if (usePairs)
+                Crypto.Blake3.HashProviderPairs(data, _chunkCounter + (ulong)carried, batch, parents);
+            else
+                Crypto.Blake3.HashBatch(data, _chunkCounter + (ulong)carried,
+                    count, Crypto.Blake3.IvWords, 0, batch);
 
             if (carried != 0)
             {
@@ -178,7 +184,10 @@ public static class Blake3
             {
                 ReadOnlySpan<uint> cv = batch.Slice(i * 8, 8);
                 _chunkCvs.Add(WordsToBytes(cv));
-                Crypto.Blake3.PushCv(cv, 1, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
+                if (!usePairs || i == count - 2)
+                    Crypto.Blake3.PushCv(cv, 1, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
+                else if ((i & 1) != 0)
+                    Crypto.Blake3.PushCv(parents.Slice(i / 2 * 8, 8), 2, _stack, _stackChunks, ref _stackCount, Crypto.Blake3.IvWords, 0);
             }
 
             batch[^8..].CopyTo(carry);

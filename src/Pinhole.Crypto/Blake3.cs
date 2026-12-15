@@ -233,14 +233,6 @@ public static class Blake3
     private static void ParentColumn256(ReadOnlySpan<uint> src, int firstPair, Span<uint> dst, int firstParent,
         ReadOnlySpan<uint> cvInit, uint baseFlags)
     {
-        Vector256<uint> s0 = Vector256.Create(cvInit[0]);
-        Vector256<uint> s1 = Vector256.Create(cvInit[1]);
-        Vector256<uint> s2 = Vector256.Create(cvInit[2]);
-        Vector256<uint> s3 = Vector256.Create(cvInit[3]);
-        Vector256<uint> s4 = Vector256.Create(cvInit[4]);
-        Vector256<uint> s5 = Vector256.Create(cvInit[5]);
-        Vector256<uint> s6 = Vector256.Create(cvInit[6]);
-        Vector256<uint> s7 = Vector256.Create(cvInit[7]);
         Vector256<uint> m0 = default, m1 = default, m2 = default, m3 = default,
             m4 = default, m5 = default, m6 = default, m7 = default,
             m8 = default, m9 = default, m10 = default, m11 = default,
@@ -253,6 +245,20 @@ public static class Blake3
             ref m0, ref m1, ref m2, ref m3, ref m4, ref m5, ref m6, ref m7,
             ref m8, ref m9, ref m10, ref m11, ref m12, ref m13, ref m14, ref m15);
 
+        CompressParentColumns(dst, firstParent, cvInit, baseFlags, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+    }
+
+    private static void CompressParentColumns(Span<uint> dst, int firstParent, ReadOnlySpan<uint> cvInit, uint baseFlags,
+        Vector256<uint> m0, Vector256<uint> m1, Vector256<uint> m2, Vector256<uint> m3, Vector256<uint> m4, Vector256<uint> m5, Vector256<uint> m6, Vector256<uint> m7, Vector256<uint> m8, Vector256<uint> m9, Vector256<uint> m10, Vector256<uint> m11, Vector256<uint> m12, Vector256<uint> m13, Vector256<uint> m14, Vector256<uint> m15)
+    {
+        Vector256<uint> s0 = Vector256.Create(cvInit[0]);
+        Vector256<uint> s1 = Vector256.Create(cvInit[1]);
+        Vector256<uint> s2 = Vector256.Create(cvInit[2]);
+        Vector256<uint> s3 = Vector256.Create(cvInit[3]);
+        Vector256<uint> s4 = Vector256.Create(cvInit[4]);
+        Vector256<uint> s5 = Vector256.Create(cvInit[5]);
+        Vector256<uint> s6 = Vector256.Create(cvInit[6]);
+        Vector256<uint> s7 = Vector256.Create(cvInit[7]);
         Vector256<uint> s8 = Vector256.Create(Iv[0]);
         Vector256<uint> s9 = Vector256.Create(Iv[1]);
         Vector256<uint> s10 = Vector256.Create(Iv[2]);
@@ -290,6 +296,28 @@ public static class Blake3
         s6 ^= s14;
         s7 ^= s15;
         StoreLanes256(dst, firstParent, s0, s1, s2, s3, s4, s5, s6, s7);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<uint> PairWords(Vector256<uint> a, Vector256<uint> b, bool right)
+    {
+        var index = right ? Vector256.Create(1u, 3u, 5u, 7u, 9u, 11u, 13u, 15u)
+            : Vector256.Create(0u, 2u, 4u, 6u, 8u, 10u, 12u, 14u);
+        return Avx512F.VL.PermuteVar8x32x2(a, index, b);
+    }
+
+    internal static void HashProviderPairs(ReadOnlySpan<byte> data, ulong firstIndex, Span<uint> leaves, Span<uint> parents)
+    {
+        Span<Vector256<uint>> first = stackalloc Vector256<uint>[8];
+        Span<Vector256<uint>> second = stackalloc Vector256<uint>[8];
+        for (int i = 0; i < 64; i += 16)
+        {
+            HashChunkColumn256(data.Slice(i * ChunkSize, 8 * ChunkSize), firstIndex + (ulong)i, Iv, 0, leaves.Slice(i * 8, 64), first);
+            HashChunkColumn256(data.Slice((i + 8) * ChunkSize, 8 * ChunkSize), firstIndex + (ulong)i + 8, Iv, 0, leaves.Slice((i + 8) * 8, 64), second);
+            CompressParentColumns(parents, i * 4, Iv, 0,
+                PairWords(first[0], second[0], false), PairWords(first[1], second[1], false), PairWords(first[2], second[2], false), PairWords(first[3], second[3], false), PairWords(first[4], second[4], false), PairWords(first[5], second[5], false), PairWords(first[6], second[6], false), PairWords(first[7], second[7], false),
+                PairWords(first[0], second[0], true), PairWords(first[1], second[1], true), PairWords(first[2], second[2], true), PairWords(first[3], second[3], true), PairWords(first[4], second[4], true), PairWords(first[5], second[5], true), PairWords(first[6], second[6], true), PairWords(first[7], second[7], true));
+        }
     }
 
     internal static int HashBatch(ReadOnlySpan<byte> data, ulong firstIndex, int maxChunks, ReadOnlySpan<uint> cvInit, uint baseFlags, Span<uint> cvs, bool useProviderTail = false)
@@ -491,7 +519,7 @@ public static class Blake3
         }
     }
 
-    private static void HashChunkColumn256(ReadOnlySpan<byte> data, ulong firstIndex, ReadOnlySpan<uint> cvInit, uint baseFlags, Span<uint> cvs)
+    private static void HashChunkColumn256(ReadOnlySpan<byte> data, ulong firstIndex, ReadOnlySpan<uint> cvInit, uint baseFlags, Span<uint> cvs, Span<Vector256<uint>> columns = default)
     {
 
         Vector256<uint> s0 = Vector256.Create(cvInit[0]);
@@ -558,6 +586,17 @@ public static class Blake3
             s7 ^= s15;
         }
 
+        if (!columns.IsEmpty)
+        {
+            columns[0] = s0;
+            columns[1] = s1;
+            columns[2] = s2;
+            columns[3] = s3;
+            columns[4] = s4;
+            columns[5] = s5;
+            columns[6] = s6;
+            columns[7] = s7;
+        }
         StoreLanes256(cvs, 0, s0, s1, s2, s3, s4, s5, s6, s7);
     }
 
