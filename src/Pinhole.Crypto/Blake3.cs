@@ -689,6 +689,7 @@ public static class Blake3
         StoreLanes256(cvs, 0, s0, s1, s2, s3, s4, s5, s6, s7);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void LoadMessage256(ref byte baseRef, nint blockOffset, nint laneStride,
         ref Vector256<uint> m0, ref Vector256<uint> m1, ref Vector256<uint> m2, ref Vector256<uint> m3,
         ref Vector256<uint> m4, ref Vector256<uint> m5, ref Vector256<uint> m6, ref Vector256<uint> m7,
@@ -701,6 +702,7 @@ public static class Blake3
             ref m8, ref m9, ref m10, ref m11, ref m12, ref m13, ref m14, ref m15);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Transpose8(ref byte baseRef, nint blockOffset, nint laneStride, nint wordByte,
         ref Vector256<uint> m0, ref Vector256<uint> m1, ref Vector256<uint> m2, ref Vector256<uint> m3,
         ref Vector256<uint> m4, ref Vector256<uint> m5, ref Vector256<uint> m6, ref Vector256<uint> m7)
@@ -719,6 +721,7 @@ public static class Blake3
         m7 = Vector256.Create(b3, d3);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Transpose4(ref byte baseRef, nint byteOffset, nint laneStride, int laneBase, nint wordByte,
         out Vector128<uint> r0, out Vector128<uint> r1, out Vector128<uint> r2, out Vector128<uint> r3)
     {
