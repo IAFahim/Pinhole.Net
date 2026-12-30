@@ -2350,6 +2350,7 @@ internal sealed partial class NodeEngine : IDisposable
         switch (c.State)
         {
             case PinholeConnectionState.Punching:
+                if (c.Connected.Task.IsCompletedSuccessfully) return;
                 throw new InvalidOperationException("connection is not open yet");
             case PinholeConnectionState.Dead:
                 throw new InvalidOperationException("connection is dead: no usable path (call RoamNowAsync to recover)");
