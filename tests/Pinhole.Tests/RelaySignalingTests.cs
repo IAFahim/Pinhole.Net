@@ -104,7 +104,10 @@ public sealed class RelaySignalingTests
         LinkRule blocked = BlockPeers(a, b); lab.Net.AddRule(blocked);
         await Until(() => outgoing.State == PinholeConnectionState.Punching && incoming.State == PinholeConnectionState.Punching);
         Assert.Equal(PathKind.None, outgoing.Path.Kind); Assert.True(outgoing.RelaySignalingReady);
-        Assert.Throws<InvalidOperationException>(() => outgoing.Send([1]));
+        PinholeStats before = outgoing.Stats;
+        outgoing.Send([1]);
+        Assert.Equal(before.DatagramsSent, outgoing.Stats.DatagramsSent);
+        Assert.Equal(before.BytesSent, outgoing.Stats.BytesSent);
         lab.Net.RemoveRule(blocked);
         await Until(() => outgoing.State == PinholeConnectionState.Open && incoming.State == PinholeConnectionState.Open);
         Assert.Same(outgoing, Assert.Single(a.Connections)); Assert.Same(incoming, Assert.Single(b.Connections));
