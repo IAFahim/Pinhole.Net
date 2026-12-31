@@ -547,14 +547,22 @@ public sealed class BlobServer : IAsyncDisposable
             await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, Blake3.ChunkSize,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
             var tree = new Blake3.Tree();
-            buffer ??= new byte[Blake3.Tree.ProviderBufferSize];
-            int read;
-            while ((read = await fs.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            if (buffer is null && OperatingSystem.IsLinux() && Vector128.IsHardwareAccelerated
+                && fs.CanSeek && fs.Length >= 32 * 1024 * 1024)
             {
-                if (Vector128.IsHardwareAccelerated && read == buffer.Length)
-                    tree.UpdateProviderBuffer(buffer);
-                else
-                    tree.Update(buffer.AsSpan(0, read));
+                await ReadProviderBatchesAsync(fs, tree, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                buffer ??= new byte[Blake3.Tree.ProviderBufferSize];
+                int read;
+                while ((read = await fs.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    if (Vector128.IsHardwareAccelerated && read == buffer.Length)
+                        tree.UpdateProviderBuffer(buffer);
+                    else
+                        tree.Update(buffer.AsSpan(0, read));
+                }
             }
 
             long length = fs.Length;
@@ -576,6 +584,30 @@ public sealed class BlobServer : IAsyncDisposable
                 SourceLength = length,
                 SourceModifiedUtc = modifiedUtc,
             };
+        }
+
+        private static async Task ReadProviderBatchesAsync(FileStream fs, Blake3.Tree tree, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var buffers = new Memory<byte>[16];
+            for (int i = 0; i < buffers.Length; i++) buffers[i] = new byte[Blake3.Tree.ProviderBufferSize];
+            var handle = fs.SafeFileHandle;
+            long offset = 0;
+            while (true)
+            {
+                long remaining = await RandomAccess.ReadAsync(handle, buffers, offset, ct).ConfigureAwait(false);
+                if (remaining == 0) return;
+                offset += remaining;
+                for (int i = 0; i < buffers.Length && remaining > 0; i++)
+                {
+                    int count = (int)Math.Min(buffers[i].Length, remaining);
+                    if (count == buffers[i].Length)
+                        tree.UpdateProviderBuffer(buffers[i].Span);
+                    else
+                        tree.Update(buffers[i].Span[..count]);
+                    remaining -= count;
+                }
+            }
         }
 
         private static byte[][] ChunkCvs(byte[] data)

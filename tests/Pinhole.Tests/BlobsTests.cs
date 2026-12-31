@@ -27,6 +27,24 @@ public sealed class BlobsTests
     public void HeadChunkCountMustDescribeTheDeclaredByteLength(long bytes, long chunks, bool valid) =>
         Assert.Equal(valid, BlobWire.Frame.TryParse(BlobWire.Head(1, bytes, chunks), out _));
 
+    [Theory]
+    [InlineData(32 * 1024 * 1024 - 1)]
+    [InlineData(33 * 1024 * 1024 + 65)]
+    public async Task ServeLargeFile_PublishesRootWithPartialFinalBatch(int size)
+    {
+        string dir = TempDir();
+        try
+        {
+            string file = Path.Combine(dir, "source.bin");
+            var content = new byte[size];
+            new Random(49).NextBytes(content);
+            await File.WriteAllBytesAsync(file, content);
+            await using var server = await BlobServer.ServeAsync(file, new BlobServeOptions { NodeOptions = Offline() });
+            Assert.Equal(Blake3.Hash(content), server.Ticket.Root);
+        }
+        finally { DeleteDir(dir); }
+    }
+
     private static PinholeOptions Offline() => new()
     {
         StunServers = [],
