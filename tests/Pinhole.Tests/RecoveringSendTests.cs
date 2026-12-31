@@ -165,4 +165,207 @@ public sealed class RecoveringSendTests(ITestOutputHelper output)
         Assert.Equal(nameof(PinholeConnection), ex.ObjectName);
         output.WriteLine("previously-open connection explicitly closed; retained rejection");
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BlobRideOut_WaitsForActualSendOrCancellationDuringRecovery(bool cancel)
+    {
+        using VirtualLab lab = new(withV6Stun: true);
+        await using PinholeNode a = await lab.BindNodeAsync(hostAddress: At("192.0.2.10"),
+            tweak: o => o with { EnableTcpTransport = false });
+        await using PinholeNode b = await PinholeNode.BindAsync(RoamingOptions(lab, TimeSpan.FromSeconds(10)) with
+        {
+            EnableTcpTransport = false
+        });
+        (PinholeConnection conn, PinholeConnection atA) = await PairAsync(a, b);
+        await ExchangeAsync(conn, atA, "blob pre-recovery control");
+
+        var received = new ConcurrentQueue<string>();
+        var markerArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        atA.Received += payload =>
+        {
+            string text = Encoding.UTF8.GetString(payload);
+            received.Enqueue(text);
+            if (text == "blob ride-out marker") markerArrived.TrySetResult();
+        };
+        (LinkRule outbound, LinkRule inbound) = MakeNewPathUnavailable(lab);
+        Task recovering = b.Engine.SimulateInterfaceLossAsync();
+        using var stop = new CancellationTokenSource();
+        PinholeStats before = default;
+        PinholeStats whilePathless = default;
+        Task? sending = null;
+        bool completedWhilePathless = false;
+        Exception? cancellation = null;
+        try
+        {
+            await TestPoll.UntilAsync(TestBudget.Io, () => conn.State == PinholeConnectionState.Punching
+                && conn.Path.Kind == PathKind.None);
+            before = conn.Stats;
+            sending = Pinhole.Blobs.BlobWire.SendRidingOutPathlessnessAsync(conn,
+                "blob ride-out marker"u8.ToArray(), stop.Token).AsTask();
+            completedWhilePathless = sending.IsCompletedSuccessfully;
+            whilePathless = conn.Stats;
+            output.WriteLine($"cancel={cancel}; state={conn.State}/{conn.Path.Kind}; completed successfully while pathless={completedWhilePathless}; sent={before.DatagramsSent}->{whilePathless.DatagramsSent}; bytes={before.BytesSent}->{whilePathless.BytesSent}");
+            Assert.Equal(PinholeConnectionState.Punching, conn.State);
+            Assert.Equal(PathKind.None, conn.Path.Kind);
+            Assert.Equal(before.DatagramsSent, whilePathless.DatagramsSent);
+            Assert.Equal(before.BytesSent, whilePathless.BytesSent);
+            if (cancel)
+            {
+                stop.Cancel();
+                cancellation = await Record.ExceptionAsync(() => sending.WaitAsync(TestBudget.Io));
+            }
+        }
+        finally
+        {
+            lab.Net.RemoveRule(outbound);
+            lab.Net.RemoveRule(inbound);
+            await recovering.WaitAsync(TestBudget.Io);
+        }
+        await TestPoll.UntilAsync(TestBudget.Scenario, () => conn.State == PinholeConnectionState.Open
+            && conn.Path.Kind == PathKind.Direct);
+        Assert.Same(conn, b.Connections.Single(c => c.PeerId == a.PeerId));
+        Assert.Same(atA, a.Connections.Single(c => c.PeerId == b.PeerId));
+        Assert.NotNull(sending);
+        if (!cancel)
+        {
+            await sending.WaitAsync(TestBudget.Io);
+        }
+        await ExchangeAsync(conn, atA, "blob fresh control");
+        output.WriteLine($"cancel={cancel}; resumed sent={conn.Stats.DatagramsSent}; received=[{string.Join(", ", received)}]; cancellation={cancellation?.GetType().Name ?? "none"}");
+        if (cancel)
+        {
+            Assert.False(completedWhilePathless, "reliable Blob send reported success while the connection had no path");
+            Assert.IsAssignableFrom<OperationCanceledException>(cancellation);
+            Assert.Equal(before.DatagramsSent + 1, conn.Stats.DatagramsSent);
+            Assert.Equal(before.BytesSent + Encoding.UTF8.GetByteCount("blob fresh control"), conn.Stats.BytesSent);
+            Assert.Equal(new[] { "blob fresh control" }, received.ToArray());
+        }
+        else
+        {
+            Assert.False(completedWhilePathless, "reliable Blob send reported success while the connection had no path");
+            await markerArrived.Task.WaitAsync(TestBudget.Io);
+            Assert.Equal(before.DatagramsSent + 2, conn.Stats.DatagramsSent);
+            Assert.Equal(before.BytesSent + Encoding.UTF8.GetByteCount("blob ride-out marker") +
+                Encoding.UTF8.GetByteCount("blob fresh control"), conn.Stats.BytesSent);
+            Assert.Equal(1, received.Count(text => text == "blob ride-out marker"));
+            Assert.Equal(1, received.Count(text => text == "blob fresh control"));
+        }
+    }
+
+    [Fact]
+    public async Task ApplicationAttemptResult_OpenRecoveryAndClosedKeepPublicContract()
+    {
+        using VirtualLab lab = new(withV6Stun: true);
+        await using PinholeNode a = await lab.BindNodeAsync(hostAddress: At("192.0.2.10"),
+            tweak: o => o with { EnableTcpTransport = false });
+        await using PinholeNode b = await PinholeNode.BindAsync(RoamingOptions(lab, TimeSpan.FromSeconds(10)) with
+        {
+            EnableTcpTransport = false
+        });
+        (PinholeConnection conn, PinholeConnection atA) = await PairAsync(a, b);
+
+        var received = new ConcurrentQueue<string>();
+        atA.Received += payload => received.Enqueue(Encoding.UTF8.GetString(payload));
+        PinholeStats opened = conn.Stats;
+        Assert.True(conn.TrySend("attempted-open"u8));
+        await TestPoll.UntilAsync(TestBudget.Io, () => received.Contains("attempted-open"));
+        Assert.Equal(opened.DatagramsSent + 1, conn.Stats.DatagramsSent);
+        Assert.Equal(opened.BytesSent + Encoding.UTF8.GetByteCount("attempted-open"), conn.Stats.BytesSent);
+
+        await Pinhole.Blobs.BlobWire.SendRidingOutPathlessnessAsync(conn, "blob-open"u8.ToArray(), CancellationToken.None);
+        await TestPoll.UntilAsync(TestBudget.Io, () => received.Contains("blob-open"));
+        PinholeStats before = conn.Stats;
+        (LinkRule outbound, LinkRule inbound) = MakeNewPathUnavailable(lab);
+        Task recovering = b.Engine.SimulateInterfaceLossAsync();
+        try
+        {
+            await TestPoll.UntilAsync(TestBudget.Io, () => conn.State == PinholeConnectionState.Punching
+                && conn.Path.Kind == PathKind.None);
+            Assert.Null(Record.Exception(() => conn.Send("public-drop"u8)));
+            Assert.False(conn.TrySend("internal-drop"u8));
+            Assert.Throws<ArgumentOutOfRangeException>(() => conn.Send(Array.Empty<byte>()));
+            Assert.Throws<ArgumentOutOfRangeException>(() => conn.TrySend(Array.Empty<byte>()));
+            Assert.Equal(before.DatagramsSent, conn.Stats.DatagramsSent);
+            Assert.Equal(before.BytesSent, conn.Stats.BytesSent);
+            Assert.Equal(before.DatagramsSendFailed, conn.Stats.DatagramsSendFailed);
+            output.WriteLine($"public and attempted-send drop returned normally; sent={before.DatagramsSent}->{conn.Stats.DatagramsSent}; failures={before.DatagramsSendFailed}->{conn.Stats.DatagramsSendFailed}");
+        }
+        finally
+        {
+            lab.Net.RemoveRule(outbound);
+            lab.Net.RemoveRule(inbound);
+            await recovering.WaitAsync(TestBudget.Io);
+        }
+
+        await TestPoll.UntilAsync(TestBudget.Scenario, () => conn.State == PinholeConnectionState.Open
+            && conn.Path.Kind == PathKind.Direct);
+        Assert.Same(conn, b.Connections.Single(c => c.PeerId == a.PeerId));
+        Assert.Same(atA, a.Connections.Single(c => c.PeerId == b.PeerId));
+        Assert.True(conn.TrySend("attempted-after"u8));
+        await TestPoll.UntilAsync(TestBudget.Io, () => received.Contains("attempted-after"));
+        await ExchangeAsync(conn, atA, "public-after");
+        Assert.Equal(new[] { "attempted-open", "blob-open", "attempted-after", "public-after" }, received.ToArray());
+        Assert.Equal(before.DatagramsSent + 2, conn.Stats.DatagramsSent);
+        Assert.Equal(before.BytesSent + Encoding.UTF8.GetByteCount("attempted-after") +
+            Encoding.UTF8.GetByteCount("public-after"), conn.Stats.BytesSent);
+
+        await conn.CloseAsync().WaitAsync(TestBudget.Io);
+        Assert.Equal(PinholeConnectionState.Closed, conn.State);
+        Assert.Equal(nameof(PinholeConnection),
+            Assert.Throws<ObjectDisposedException>(() => conn.TrySend("closed-attempt"u8)).ObjectName);
+        Assert.Equal(nameof(PinholeConnection),
+            Assert.Throws<ObjectDisposedException>(() => conn.Send("closed-public"u8)).ObjectName);
+        output.WriteLine($"real open attempts, no public or internal dropped replay, fresh attempts and closed rejection: [{string.Join(", ", received)}]");
+    }
+
+    [Fact]
+    public async Task ApplicationAttemptResult_NeverOpenStillRejects()
+    {
+        using VirtualLab lab = new();
+        await using PinholeNode a = await lab.BindNodeAsync(hostAddress: At("192.0.2.10"),
+            tweak: o => o with { EnableTcpTransport = false });
+        await using PinholeNode b = await lab.BindNodeAsync(hostAddress: At("192.0.2.20"),
+            tweak: o => o with { ConnectTimeout = TimeSpan.FromSeconds(5), EnableTcpTransport = false });
+        Subnet aSide = Subnet.Parse("192.0.2.10/32"), bSide = Subnet.Parse("192.0.2.20/32");
+        lab.Net.AddRule(LinkRule.Directional(aSide, bSide, dropAll: true));
+        lab.Net.AddRule(LinkRule.Directional(bSide, aSide, dropAll: true));
+        Task<PinholeConnection> dial = b.ConnectAsync(a.ConnectionString);
+        await TestPoll.UntilAsync(TestBudget.Io, () => b.Connections.Any(c =>
+            c.State == PinholeConnectionState.Punching && c.Path.Kind == PathKind.None));
+        PinholeConnection unopened = b.Connections.Single(c => c.PeerId == a.PeerId);
+        Assert.False(dial.IsCompleted);
+        Assert.Equal("connection is not open yet",
+            Assert.Throws<InvalidOperationException>(() => unopened.TrySend("never open attempt"u8)).Message);
+        Assert.Equal("connection is not open yet",
+            Assert.Throws<InvalidOperationException>(() => unopened.Send("never open public"u8)).Message);
+        await Assert.ThrowsAsync<TimeoutException>(() => dial.WaitAsync(TestBudget.Handshake));
+        output.WriteLine("never-open actual pending attempt and public send retained rejection");
+    }
+
+    [Fact]
+    public async Task ApplicationAttemptResult_DeadStillRejects()
+    {
+        using VirtualLab lab = new(withV6Stun: true);
+        await using PinholeNode a = await lab.BindNodeAsync(hostAddress: At("192.0.2.10"),
+            tweak: o => o with { EnableTcpTransport = false });
+        await using PinholeNode b = await PinholeNode.BindAsync(RoamingOptions(lab, TimeSpan.FromSeconds(3)) with
+        {
+            EnableTcpTransport = false
+        });
+        (PinholeConnection conn, PinholeConnection atA) = await PairAsync(a, b);
+        await ExchangeAsync(conn, atA, "before permanent loss");
+
+        MakeNewPathUnavailable(lab);
+        await b.Engine.SimulateInterfaceLossAsync().WaitAsync(TestBudget.Io);
+        await TestPoll.UntilAsync(TestBudget.Scenario, () => conn.State == PinholeConnectionState.Dead);
+        Assert.Equal(PathKind.None, conn.Path.Kind);
+        const string expected = "connection is dead: no usable path (call RoamNowAsync to recover)";
+        Assert.Equal(expected,
+            Assert.Throws<InvalidOperationException>(() => conn.TrySend("dead attempt"u8)).Message);
+        Assert.Equal(expected,
+            Assert.Throws<InvalidOperationException>(() => conn.Send("dead public"u8)).Message);
+        output.WriteLine("previously-open actual connection became Dead; attempt and public send retained rejection");
+    }
 }

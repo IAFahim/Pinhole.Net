@@ -202,6 +202,8 @@ public sealed class PinholeConnection : IAsyncDisposable, IDisposable
 
     public void Send(ReadOnlySpan<byte> payload) => _engine.Send(_c, payload);
 
+    internal bool TrySend(ReadOnlySpan<byte> payload) => _engine.Send(_c, payload);
+
     public void Ping() => _engine.Ping(_c);
 
     public TimeSpan? LastRtt
