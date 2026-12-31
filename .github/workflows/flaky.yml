@@ -11,12 +11,39 @@ on:
   schedule:
     - cron: '30 4 * * *' # 04:30 UTC daily, like iroh's Flaky CI
   workflow_dispatch:
+    inputs:
+      nat_cone_stress:
+        description: Run the macOS .NET 8 NAT cone stress and dual-stack control
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  nat-cone-stress:
+    if: inputs.nat_cone_stress
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Check the native IPv4 bind under Darwin port pressure
+        env:
+          PINHOLE_DARWIN_NAT_STRESS: '1'
+        run: |
+          ulimit -n 4096
+          sw_vers
+          dotnet --list-runtimes
+          dotnet test tests/Pinhole.Tests -c Release -f net8.0 -warnaserror \
+            --filter FullyQualifiedName~DarwinNatDetectorTests --logger 'console;verbosity=detailed'
+
   hunt:
+    if: ${{ !inputs.nat_cone_stress }}
     strategy:
       fail-fast: false
       matrix:

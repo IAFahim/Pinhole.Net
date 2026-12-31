@@ -39,35 +39,69 @@ public static class NatDetector
     }
 
     [SuppressMessage("ApiDesign", "RS0026", Justification = "These existing optional cancellation-token overloads must retain their published source and reflection contracts.")]
-    public static async Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers, CancellationToken ct = default)
+    public static Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers, CancellationToken ct = default) =>
+        DetectAsync(servers, static family => new PeerSocket(0x4E, family), ct);
+
+    internal static async Task<NatType> DetectAsync(IReadOnlyList<IPEndPoint> servers,
+        Func<AddressFamily, PeerSocket> createSocket, CancellationToken ct)
     {
         if (servers.Count < 2)
         {
             return NatType.Unknown;
         }
 
-        using var socket = new PeerSocket(0x4E);
-        var seen = new List<IPEndPoint>();
-        foreach (IPEndPoint server in servers)
+        PeerSocket? ipv4 = null;
+        PeerSocket? ipv6 = null;
+        bool ipv4Unavailable = false;
+        bool ipv6Unavailable = false;
+        var seenV4 = new List<IPEndPoint>();
+        var seenV6 = new List<IPEndPoint>();
+        try
         {
-            IPEndPoint mapped;
-            try
-            {
-
-                using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                probeCts.CancelAfter(TimeSpan.FromSeconds(3));
-                mapped = await socket.ProbeStunAsync(server, probeCts.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is SocketException or TimeoutException or OperationCanceledException)
+            foreach (IPEndPoint server in servers)
             {
                 ct.ThrowIfCancellationRequested();
-                continue;
-            }
+                bool useIpv4 = server.AddressFamily == AddressFamily.InterNetwork || server.Address.IsIPv4MappedToIPv6;
+                if (useIpv4 ? ipv4Unavailable : ipv6Unavailable) continue;
 
-            seen.Add(mapped);
+                PeerSocket socket;
+                try
+                {
+                    socket = useIpv4
+                        ? ipv4 ??= createSocket(AddressFamily.InterNetwork)
+                        : ipv6 ??= createSocket(AddressFamily.InterNetworkV6);
+                }
+                catch (SocketException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (useIpv4) ipv4Unavailable = true;
+                    else ipv6Unavailable = true;
+                    continue;
+                }
+
+                try
+                {
+                    using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    probeCts.CancelAfter(TimeSpan.FromSeconds(3));
+                    IPEndPoint mapped = await socket.ProbeStunAsync(server, probeCts.Token).ConfigureAwait(false);
+                    (useIpv4 ? seenV4 : seenV6).Add(mapped);
+                }
+                catch (Exception ex) when (ex is SocketException or TimeoutException or OperationCanceledException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                }
+            }
+        }
+        finally
+        {
+            ipv6?.Dispose();
+            ipv4?.Dispose();
         }
 
-        return Classify(seen);
+        NatType v4 = Classify(seenV4);
+        NatType v6 = Classify(seenV6);
+        if (v4 == NatType.Symmetric || v6 == NatType.Symmetric) return NatType.Symmetric;
+        return v4 == NatType.Cone || v6 == NatType.Cone ? NatType.Cone : NatType.Unknown;
     }
 
     internal static NatType Classify(IReadOnlyList<IPEndPoint> observations)

@@ -1,0 +1,13 @@
+# macOS NAT cone detection
+
+[#52](https://github.com/IAFahim/Pinhole.Net/issues/52) records a full-suite macOS .NET 8 failure where three local IPv4 STUN responders yielded `Unknown` after about nine seconds. The [original job](https://github.com/IAFahim/Pinhole.Net/actions/runs/48272732874/job/148194487350) did not record the client port or datagram delivery.
+
+The [controlled replay](https://github.com/IAFahim/Pinhole.Net/actions/runs/48909108603/job/150419599813) used macOS 26.7 ARM64, .NET 8.0.34 and the original bind, probe schedule and deadlines. It held 768 IPv4 loopback sockets open to increase the chance of a port collision. On attempt 15 the kernel gave the detector's dual-stack `[::]:0` bind port 52478, which an IPv4 socket already held on `127.0.0.1`. The three fake servers each sent three replies. The IPv4 socket received all nine replies, with transaction IDs matching the detector's sends. The detector read no datagrams, used all three probe budgets and returned `Unknown` after 9.073 seconds. This reproduces the failure through a port collision. The original job lacks the port evidence needed to identify the exact collision in that run. The same macOS socket behavior is tracked in [Go #67226](https://github.com/golang/go/issues/67226).
+
+`NatDetector.DetectAsync` now binds one UDP socket per destination address family. IPv4-mapped destinations use the IPv4 socket. Each family reuses its socket across probes so their mapped observations remain comparable, and the detector compares observations only within the same socket and reported address family. The three-second probe budget and retransmission schedule are unchanged. The regression tests cover IPv4-mapped destinations, mixed-family evidence and conflicting IPv6 mappings alongside an IPv4 cone.
+
+If a socket cannot be opened, the detector skips that family and keeps observations from the other one. A regression simulates an unavailable IPv6 stack between two working IPv4 probes.
+
+The macOS regression holds 128 IPv4 loopback ports and requires 128 consecutive Cone results. The Flake hunter workflow's `nat_cone_stress` dispatch runs the same test on macOS .NET 8 with 768 held ports and 512 attempts. It then checks that the old dual-stack bind can still return Unknown while a held socket receives replies from all three servers.
+
+In the [earlier Flake hunter run](https://github.com/IAFahim/Pinhole.Net/actions/runs/48909591199), the first two macOS .NET 8 functional rounds passed 1,064 tests each. The third failed `RelayFailoverTests.UnresolvableIrohHostname_DirectPathUnaffected`, which exercises the node engine outside this detector.
