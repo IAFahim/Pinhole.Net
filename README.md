@@ -304,8 +304,21 @@ Console.WriteLine(conn.Path.Since);       // when this path became the one
 
 ### Unreliable means unreliable
 
-`Send` fires a datagram into the network and returns. There is no ack, no retransmit, no
-ordering — by design. If your protocol needs an exchange, retransmit until you hear back
+`Send` is synchronous and unreliable. When the connection has a usable path, it
+attempts to send a datagram and returns. There is no ack, no retransmit, no ordering —
+by design. A successful return does not guarantee delivery.
+
+During recovery of a previously-open connection (`Punching`), a valid datagram passed
+to `Send` is dropped and the call returns without waiting for a path. There is no recovery
+send queue or buffering, no backpressure wait, and no queued send to cancel (`Send`
+has no cancellation token). Dropped datagrams are not replayed; fresh sends resume on
+the same connection object once a path is usable again.
+
+Before a connection has ever opened (`Punching`), or while it is `Dead`, `Send` still
+throws `InvalidOperationException`; a `Closed` connection throws
+`ObjectDisposedException`. Payload validation still happens first.
+
+If your protocol needs an exchange, retransmit until you hear back
 (this is exactly what the mesh canary does):
 
 ```csharp

@@ -466,13 +466,15 @@ internal static class BlobWire
             ct.ThrowIfCancellationRequested();
             try
             {
-                conn.Send(wire);
-                return;
+                if (conn.TrySend(wire)) return;
+                if (conn.State == Pinhole.PinholeConnectionState.Closed || sw.Elapsed >= RideOutBudget)
+                    throw new InvalidOperationException("connection is not open yet");
             }
             catch (InvalidOperationException) when (conn.State != Pinhole.PinholeConnectionState.Closed && sw.Elapsed < RideOutBudget)
             {
-                await Task.Delay(RideOutPace, ct).ConfigureAwait(false);
             }
+
+            await Task.Delay(RideOutPace, ct).ConfigureAwait(false);
         }
     }
 }

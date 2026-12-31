@@ -1191,7 +1191,7 @@ public static class BlobClient
 
         private bool TrySend(byte[] wire)
         {
-            try { _conn.Send(wire); return true; }
+            try { return _conn.TrySend(wire); }
             catch (InvalidOperationException) when (_conn.State is PinholeConnectionState.Punching or PinholeConnectionState.Dead)
             {
 

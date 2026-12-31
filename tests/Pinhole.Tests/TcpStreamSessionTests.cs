@@ -2,11 +2,12 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Threading.Channels;
 using Xunit;
+using Xunit.Abstractions;
 using Pinhole.Sim;
 
 namespace Pinhole.Tests;
 
-public sealed class TcpStreamSessionTests
+public sealed class TcpStreamSessionTests(ITestOutputHelper output)
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(5);
     private sealed class Endpoint(Channel<byte[]> incoming, Channel<byte[]> outgoing) : Stream
@@ -186,8 +187,22 @@ public sealed class TcpStreamSessionTests
         Assert.True(preferred.A.BindPeer(b.PeerId)); Assert.True(preferred.A.Send(state.PuncFrame));
         await Until(() => ReferenceEquals(preferred.A, state.DirectTcp)
             && ReferenceEquals(preferred.B, b.Engine.Lookup(a.PeerId)?.DirectTcp));
+        PinholeConnectionState beforeState = outgoing.State;
+        PathKind beforePath = outgoing.Path.Kind;
+        PinholeStats beforeStats = outgoing.Stats;
         outgoing.Send([6, 5]);
-        Assert.Equal(new byte[] { 6, 5 }, (await incoming.ReceiveAsync().AsTask().WaitAsync(Budget))!.Value.ToArray());
+        PinholeConnectionState afterState = outgoing.State;
+        PathKind afterPath = outgoing.Path.Kind;
+        PinholeStats afterStats = outgoing.Stats;
+        try
+        {
+            Assert.Equal(new byte[] { 6, 5 }, (await incoming.ReceiveAsync().AsTask().WaitAsync(Budget))!.Value.ToArray());
+        }
+        catch (TimeoutException)
+        {
+            output.WriteLine($"send before {beforeState}/{beforePath} sent={beforeStats.DatagramsSent} bytes={beforeStats.BytesSent} failed={beforeStats.DatagramsSendFailed}; after {afterState}/{afterPath} sent={afterStats.DatagramsSent} bytes={afterStats.BytesSent} failed={afterStats.DatagramsSendFailed}");
+            throw;
+        }
         Assert.Single(a.Connections); Assert.Single(b.Connections);
     }
 

@@ -2337,7 +2337,7 @@ internal sealed partial class NodeEngine : IDisposable
         return left.Buffer.Span[..left.Size].SequenceEqual(right.Buffer.Span[..right.Size]);
     }
 
-    public void Send(ConnState c, ReadOnlySpan<byte> payload)
+    public bool Send(ConnState c, ReadOnlySpan<byte> payload)
     {
         ArgumentOutOfRangeException.ThrowIfZero(payload.Length);
         int ceiling;
@@ -2350,6 +2350,7 @@ internal sealed partial class NodeEngine : IDisposable
         switch (c.State)
         {
             case PinholeConnectionState.Punching:
+                if (c.Connected.Task.IsCompletedSuccessfully) return false;
                 throw new InvalidOperationException("connection is not open yet");
             case PinholeConnectionState.Dead:
                 throw new InvalidOperationException("connection is dead: no usable path (call RoamNowAsync to recover)");
@@ -2362,7 +2363,7 @@ internal sealed partial class NodeEngine : IDisposable
         int len = BuildFrame(c, FrameType.Data, payload, frame);
         try
         {
-            RouteFrame(c, frame[..len]);
+            if (!RouteFrame(c, frame[..len], dropIfRecovering: true)) return false;
             Interlocked.Increment(ref c.Sent);
             Interlocked.Add(ref c.BytesSent, payload.Length);
             if (Volatile.Read(ref c.ConsecutiveSendFailures) != 0)
@@ -2380,6 +2381,8 @@ internal sealed partial class NodeEngine : IDisposable
 
             throw;
         }
+
+        return true;
     }
 
     public void Ping(ConnState c)
@@ -2415,29 +2418,41 @@ internal sealed partial class NodeEngine : IDisposable
         return true;
     }
 
-    private void RouteFrame(ConnState c, ReadOnlySpan<byte> frame)
+    private void RouteFrame(ConnState c, ReadOnlySpan<byte> frame) => RouteFrame(c, frame, false);
+
+    private static bool IsRecoveringApplicationSend(ConnState c)
+    {
+        lock (c.Gate)
+            return c.State == PinholeConnectionState.Punching && c.Connected.Task.IsCompletedSuccessfully;
+    }
+
+    private bool RouteFrame(ConnState c, ReadOnlySpan<byte> frame, bool dropIfRecovering)
     {
         if (c.Path == PathKind.Direct && c.DirectRemote is { } direct)
         {
             SendDirect(c, direct, frame);
-            return;
+            return true;
         }
 
         if (_options.RelaySignalingOnly && frame[0] == (byte)FrameType.Data)
+        {
+            if (dropIfRecovering && IsRecoveringApplicationSend(c)) return false;
             throw new InvalidOperationException("direct application path is unavailable; relays are signaling-only");
+        }
 
         if (c.PacketRelay is { IsAlive: true } iro && c.PacketRelayConfirmed && c.PacketRelayPeerKey is { } key)
         {
             if (!iro.Send(key, frame)) throw new SocketException((int)SocketError.NoBufferSpaceAvailable);
-            return;
+            return true;
         }
 
         if (c.RelayRemote is { } relay && c.RelayReady)
         {
             SendViaRelayTo(frame, relay);
-            return;
+            return true;
         }
 
+        if (dropIfRecovering && IsRecoveringApplicationSend(c)) return false;
         throw new InvalidOperationException("no usable path");
     }
 
